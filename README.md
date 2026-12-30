@@ -45,7 +45,8 @@ irm https://github.com/mnalmahmud/metastore-rs/releases/latest/download/install.
 ```
 
 On Arch Linux, from the [AUR](https://aur.archlinux.org/packages/metastore-rs), for
-example with `yay -S metastore-rs`. Or from source, with Rust 1.98 or newer:
+example with `yay -S metastore-rs`, or `metastore-rs-bin`, which needs no building. Or
+from source, with Rust 1.98 or newer:
 
 ```sh
 cargo install --locked metastore-rs

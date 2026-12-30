@@ -113,7 +113,8 @@ itself. If only texts changed, just the quick checks run. Tags are built by
 4. Write what changed in the draft, then publish it on GitHub.
    `install.sh` and `install.ps1` then take it from there, and `publish.yml`
    uploads it to crates.io, where a version can never be replaced, and to AUR.
-   If the program needs another library, change `depends` on AUR by hand.
+   Change the two AUR packages only in `.github/aur`, as each release replaces
+   those on AUR. `release.yml` builds them before anything is published.
 
 ## To tidy later
 
