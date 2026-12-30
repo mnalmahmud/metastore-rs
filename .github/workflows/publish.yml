@@ -36,27 +36,41 @@ jobs:
     timeout-minutes: 10
     environment: aur # only version tags can read its key
     steps:
-      - name: Update the package
-        shell: bash
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare the packages
         run: |
           version=${GITHUB_REF_NAME#v}
-          cd "$RUNNER_TEMP"
-          (umask 077 && echo "$AUR_SSH_KEY" >key)
-          echo "$AUR_HOST_KEY" >hosts
-          export GIT_SSH_COMMAND="ssh -i $PWD/key -o IdentitiesOnly=yes -o UserKnownHostsFile=$PWD/hosts"
-          git clone "$AUR_URL" aur
-          cd aur
-          if grep -qx "pkgver=$version" PKGBUILD; then exit; fi # this ran before
-          curl -fsSL --retry 5 --retry-all-errors -o ../crate "https://static.crates.io/crates/metastore-rs/metastore-rs-$version.crate"
-          sum=$(sha256sum <../crate | cut -d ' ' -f 1)
-          sed -i "s/^pkgver=.*/pkgver=$version/; s/^pkgrel=.*/pkgrel=1/; s/^sha256sums=.*/sha256sums=('$sum')/" PKGBUILD
-          sed -i "s/pkgver = .*/pkgver = $version/; s/pkgrel = .*/pkgrel = 1/; s/sha256sums = .*/sha256sums = $sum/
-            s/metastore-rs-[0-9.]*[0-9]/metastore-rs-$version/g" .SRCINFO
-          git config user.name "metastore-rs CI"
-          git config user.email "mnalmahmud@users.noreply.github.com"
-          git commit -am "Update to $version"
-          git push origin HEAD:master
+          get() { curl -fsSL --retry 5 --retry-all-errors --create-dirs -o "$1" "$2"; }
+          crate=metastore-rs-$version.crate
+          get "metastore-rs/$crate" "https://static.crates.io/crates/metastore-rs/$crate"
+          for arch in x86_64 aarch64; do
+            get "metastore-rs-bin/metastore-rs-$version-linux-$arch.tar.gz" \
+              "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/metastore-rs-linux-$arch.tar.gz"
+          done
+          for package in metastore-rs metastore-rs-bin; do
+            sh .github/aur/prepare.sh "$package" "$version" "$package"
+          done
+      - name: Update the packages
+        shell: bash
+        run: |
+          (umask 077 && echo "$AUR_SSH_KEY" >"$RUNNER_TEMP/key")
+          echo "$AUR_HOST_KEY" >"$RUNNER_TEMP/hosts"
+          export GIT_SSH_COMMAND="ssh -i $RUNNER_TEMP/key -o IdentitiesOnly=yes -o UserKnownHostsFile=$RUNNER_TEMP/hosts"
+          git config --global user.name "metastore-rs CI"
+          git config --global user.email "mnalmahmud@users.noreply.github.com"
+          for package in metastore-rs metastore-rs-bin; do
+            aur=$RUNNER_TEMP/$package
+            git clone "$AUR_URL/$package.git" "$aur" # an empty one if AUR does not have it yet
+            cp "$package/PKGBUILD" "$package/.SRCINFO" "$aur"
+            git -C "$aur" add PKGBUILD .SRCINFO
+            if git -C "$aur" diff --cached --quiet; then continue; fi # this ran before
+            git -C "$aur" commit -m "Update to ${GITHUB_REF_NAME#v}"
+            git -C "$aur" push origin HEAD:master
+          done
         env:
-          AUR_URL: ssh://aur@aur.archlinux.org/metastore-rs.git
+          AUR_URL: ssh://aur@aur.archlinux.org
           AUR_HOST_KEY: aur.archlinux.org ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEuBKrPzbawxA/k2g6NcyV5jmqwJ2s+zpgZGZ7tpLIcN
           AUR_SSH_KEY: ${{ secrets.AUR_SSH_KEY }}

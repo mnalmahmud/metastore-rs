@@ -91,7 +91,7 @@ jobs:
         run: &package-script |
           set -e
           mkdir ${{ env.ARCHIVE }}
-          cp -R metastore README.md LICENSE* THIRD-PARTY-LICENSES.txt examples ${{ env.ARCHIVE }}
+          cp -R metastore README.md LICENSE THIRD-PARTY-LICENSES.txt docs examples ${{ env.ARCHIVE }}
           tar -czf ${{ env.ARCHIVE }}.tar.gz ${{ env.ARCHIVE }}
           file=${{ env.ARCHIVE }}.tar.gz
           { sha256sum $file || shasum -a 256 $file || sha256 -r $file; } 2>/dev/null >SHA256SUMS
@@ -144,7 +144,7 @@ jobs:
       - name: Package the archive
         run: |
           mkdir "$ARCHIVE"
-          cp -R target/release/metastore.exe README.md LICENSE* THIRD-PARTY-LICENSES.txt examples "$ARCHIVE"
+          cp -R target/release/metastore.exe README.md LICENSE THIRD-PARTY-LICENSES.txt docs examples "$ARCHIVE"
           tar -czf "$ARCHIVE.tar.gz" "$ARCHIVE"
           sha256sum --text "$ARCHIVE.tar.gz" >SHA256SUMS
       - name: Install the archive
@@ -211,10 +211,34 @@ jobs:
         run: *package-script
       - *upload
 
+  arch:
+    # Before the release, because a version on crates.io can't be replaced.
+    needs: linux
+    runs-on: ubuntu-26.04
+    timeout-minutes: 40
+    steps:
+      - *checkout
+      - name: Download the archives
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: metastore-rs-linux-*
+          merge-multiple: true
+      - name: Build, test and install the packages for AUR
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          mkdir source bin
+          cargo package --locked --no-verify
+          mv "target/package/metastore-rs-$version.crate" source
+          for arch in x86_64 aarch64; do
+            mv "metastore-rs-linux-$arch.tar.gz" "bin/metastore-rs-$version-linux-$arch.tar.gz"
+          done
+          sh .github/aur/prepare.sh metastore-rs-bin "$version" bin build
+          sh .github/aur/prepare.sh metastore-rs "$version" source build
+
   publish:
     # The only job that may change the repository. A person reviews and publishes the draft.
     # Name every job here: a release waits only for these.
-    needs: [prepare, linux, macos, windows, bsd]
+    needs: [prepare, linux, macos, windows, bsd, arch]
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
