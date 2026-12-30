@@ -18,11 +18,14 @@ const FILE: &str = ".metadata";
 #[command(
     version,
     propagate_version = true,
+    disable_help_subcommand = true,
     after_help = "\
 Examples:
   metastore save             Save this folder and everything in it
   metastore diff             Show what has changed since
-  metastore restore etc/ssh  Restore only etc/ssh and everything in it"
+  metastore restore etc/ssh  Restore only etc/ssh and everything in it
+
+Manual: https://github.com/mnalmahmud/metastore-rs/blob/main/docs/manual.md"
 )]
 struct Args {
     /// The snapshot
