@@ -2,7 +2,7 @@
 
 metastore saves the metadata of files in `.metadata` and restores it, often as root on `/etc`. A mistake can open a private file to everyone or lose what was recorded: correct and simple comes before clever.
 
-Before you change `src`, read "Rules that must not break" in [DEVELOPMENT.md](DEVELOPMENT.md). If a task conflicts with one of them, stop and ask. That file also has "Behaviour that surprises", the snapshot format, and what Windows and each Unix do differently. Search it by heading, it is long.
+Before you change `src`, read "Rules that must not break" in [DEVELOPMENT.md](DEVELOPMENT.md). If a task conflicts with one of them, stop and ask. That file also has "Behaviour that surprises" and what Windows and each Unix do differently. Search it by heading, it is long.
 
 ## This may be somebody's real computer
 
@@ -24,8 +24,8 @@ Easy to forget:
 - A test goes into `tests/commands.rs`, which runs on every Unix. `tests/linux.rs` is only for what other systems lack. Windows has its own in `src/windows/tests.rs`.
 - `root.sh` runs on every Unix, so it cannot use options that only GNU tools have.
 - What shared code calls in `native`, `rules`, `flag_bits` or `xattrs` must exist in `src/linux`, `src/bsd` and `src/windows`. `src/lib.rs` picks one.
-- A change of the format also changes `examples` and the tables in `DEVELOPMENT.md`.
-- Update `README.md` when users notice a change, and `DEVELOPMENT.md` for a surprise or known open point, `CONTRIBUTING.md` for building and testing. Do not add other guides.
+- A change of the format also changes `examples` and the tables in `docs/snapshot-format.md`.
+- When users notice a change, update `docs/manual.md`, and `README.md` only if a newcomer needs it. Keep that one short. A surprise or known open point belongs in `DEVELOPMENT.md`, building and testing in `CONTRIBUTING.md`. Do not add other guides.
 
 ## What one file does not show
 

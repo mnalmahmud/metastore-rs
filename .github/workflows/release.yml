@@ -91,7 +91,7 @@ jobs:
         run: &package-script |
           set -e
           mkdir ${{ env.ARCHIVE }}
-          cp -R metastore README.md LICENSE* THIRD-PARTY-LICENSES.txt examples ${{ env.ARCHIVE }}
+          cp -R metastore README.md LICENSE THIRD-PARTY-LICENSES.txt docs examples ${{ env.ARCHIVE }}
           tar -czf ${{ env.ARCHIVE }}.tar.gz ${{ env.ARCHIVE }}
           file=${{ env.ARCHIVE }}.tar.gz
           { sha256sum $file || shasum -a 256 $file || sha256 -r $file; } 2>/dev/null >SHA256SUMS
@@ -144,7 +144,7 @@ jobs:
       - name: Package the archive
         run: |
           mkdir "$ARCHIVE"
-          cp -R target/release/metastore.exe README.md LICENSE* THIRD-PARTY-LICENSES.txt examples "$ARCHIVE"
+          cp -R target/release/metastore.exe README.md LICENSE THIRD-PARTY-LICENSES.txt docs examples "$ARCHIVE"
           tar -czf "$ARCHIVE.tar.gz" "$ARCHIVE"
           sha256sum --text "$ARCHIVE.tar.gz" >SHA256SUMS
       - name: Install the archive

@@ -1,7 +1,8 @@
 //! Save, compare and restore file metadata.
 //!
 //! [`Metastore`] names one tree and its snapshot. Its methods are the commands
-//! of the program, so its README and DEVELOPMENT.md also explain this library.
+//! of the program, so docs/manual.md and docs/snapshot-format.md also explain this
+//! library.
 //!
 //! ```no_run
 //! use metastore::{ErrorKind, Metastore, Restore};
