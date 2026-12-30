@@ -1,0 +1,319 @@
+//! Fit the working copy of an entry to what this system can hold.
+use super::*;
+use crate::{
+    entry::{Entry, Kind},
+    identity::{Identity, Role},
+    policy::{Permissions, Subject},
+};
+// Filter only the per-run execution copy. What this system
+// lacks is distinct from what it has but refuses to write.
+pub(super) fn local_intent(entry: &mut Entry, path: &Path, report: bool) -> bool {
+    let mut changed = false;
+    let unsupported = |key: &str| {
+        if report {
+            crate::report::notice!("warning: {}: {key}: not supported here", display(path));
+        }
+    };
+    let kind = entry.kind;
+    entry.flags.retain(|name, on| {
+        if kind.regular() && crate::flags::supported(name, kind == Kind::Dir) {
+            return true;
+        }
+        // A flag this system lacks is already clear.
+        if on {
+            unsupported(name);
+        }
+        changed = true;
+        false
+    });
+    for role in [Role::Owner, Role::Group] {
+        if cfg!(windows) && entry.identity_mut(role).take().is_some() {
+            unsupported(role.key());
+            changed = true;
+        }
+    }
+    if cfg!(unix) && entry.windows_owner.is_some() {
+        unsupported("windows_owner");
+    }
+    for (space, values) in entry.xattrs.iter() {
+        if !values.is_empty() && !crate::xattrs::supported(space) {
+            unsupported(space.key());
+        }
+    }
+    // Only Linux has capabilities, so elsewhere they are already absent.
+    #[cfg(not(target_os = "linux"))]
+    {
+        if entry
+            .security
+            .capabilities
+            .take()
+            .is_some_and(|c| c.is_some())
+        {
+            unsupported("caps");
+            changed = true;
+        }
+        if entry.project.take().is_some() {
+            unsupported("project");
+            changed = true;
+        }
+    }
+    entry.security.labels.retain(|label, value| {
+        if crate::security::supported(*label) {
+            return true;
+        }
+        // Recorded as absent, which it is here.
+        if value.is_some() {
+            unsupported(label.key());
+        }
+        changed = true;
+        false
+    });
+    changed
+}
+
+/// Give an entry that only has permissions for the other kind of system the
+/// nearest ones for this kind, unless there is nothing to say about them.
+pub(super) fn convert(
+    tree: &Tree,
+    entries: &Entries,
+    p: &Path,
+    entry: &Entry,
+    permissive: bool,
+) -> Result<Option<Permissions>> {
+    let done = converted(tree, entries, p, entry, permissive)?;
+    Ok(done.map(|(policy, left_out)| {
+        if left_out {
+            let from = if cfg!(windows) { "Unix" } else { "Windows" };
+            tree.notes.add(
+                p,
+                format_args!("perms: converted from {from}, some access left out"),
+            );
+        }
+        policy
+    }))
+}
+/// The same without a word about it, and whether something was left out.
+pub(super) fn converted(
+    tree: &Tree,
+    entries: &Entries,
+    p: &Path,
+    entry: &Entry,
+    permissive: bool,
+) -> Result<Option<(Permissions, bool)>> {
+    let live = match Object::inspect(&tree.root, p) {
+        Ok(live) => Some(live),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => None,
+        Err(err) => return Err(err.into()),
+    };
+    translate(tree, entries, p, entry, live.as_ref(), permissive)
+}
+#[cfg(unix)]
+fn translate(
+    tree: &Tree,
+    _: &Entries,
+    _: &Path,
+    entry: &Entry,
+    live: Option<&Object>,
+    permissive: bool,
+) -> Result<Option<(Permissions, bool)>> {
+    use crate::{foreign, identity::resolve};
+    let Some(rules) = &entry.windows else {
+        return Ok(None);
+    };
+    let a = &tree.accounts;
+    let account = |group: bool, id: &Identity| -> Result<Option<Subject>> {
+        let Identity::Windows {
+            name: Some(name),
+            sid,
+        } = id
+        else {
+            return Ok(None);
+        };
+        let role = if group { Role::Group } else { Role::Owner };
+        let named = |name| Identity::Named { name, id: None };
+        let own = foreign::made(sid)
+            .then(|| foreign::short(name))
+            .transpose()?;
+        let mut found = None;
+        for name in a.aliases.on_unix(group, name).cloned().chain(own) {
+            match resolve(a, role, &named(name.clone())) {
+                Ok(number) => found = Some((name, number)),
+                Err(err) if err.is::<crate::identity::Unresolved>() => continue,
+                Err(err) => return Err(err),
+            }
+            break;
+        }
+        let Some((name, number)) = found else {
+            return Ok(None);
+        };
+        let id = Identity::Named {
+            name,
+            id: Some(number),
+        };
+        use crate::policy::Special;
+        let owned = live.map(|l| if group { l.meta.gid } else { l.meta.uid });
+        Ok(Some(match (owned == Some(number), group) {
+            (true, false) => Subject::Special(Special::Owner),
+            (true, true) => Subject::Special(Special::Group),
+            (false, false) => Subject::User(id),
+            (false, true) => Subject::Group(id),
+        }))
+    };
+    let mode = live.map_or(0o700, |l| l.meta.mode & 0o7777);
+    foreign::to_unix(rules, entry.kind == Kind::Dir, mode, permissive, account)
+}
+#[cfg(windows)]
+fn translate(
+    tree: &Tree,
+    entries: &Entries,
+    p: &Path,
+    entry: &Entry,
+    live: Option<&Object>,
+    permissive: bool,
+) -> Result<Option<(Permissions, bool)>> {
+    use crate::{
+        foreign,
+        identity::Sid,
+        policy::{Controls, Rule, Rules, Special},
+    };
+    let mut unix = match &entry.permissions {
+        Some(unix) if entry.kind.regular() => unix.clone(),
+        _ => return Ok(None),
+    };
+    let dir = entry.kind == Kind::Dir;
+    unix.audit = None;
+    if let Some(rules) = &unix.access {
+        unix.access = Some(Rules {
+            rows: foreign::bare(&rules.rows),
+            controls: Controls::default(),
+        });
+        unix = crate::translation::project(&unix, entry.kind, permissive)?;
+    }
+    let mut folders = vec![];
+    for q in p.ancestors().skip(1) {
+        let q = crate::relpath::or_top(q);
+        if p != Path::new(".") && entries.contains_key(q) {
+            folders.push(entries.load(q)?);
+        }
+    }
+    let a = &tree.accounts;
+    let account = |group: bool, id: &Identity| -> Result<Option<(Subject, bool)>> {
+        let Identity::Named { name, .. } = id else {
+            return Ok(None);
+        };
+        let mut found = None;
+        for (name, listed) in a
+            .aliases
+            .on_windows(group, name)
+            .map(|name| (name, true))
+            .chain([(name, false)])
+        {
+            let Ok(name) = str::from_utf8(name.as_bytes()) else {
+                continue;
+            };
+            let Some(sid) = a.sid_checked(name)? else {
+                continue;
+            };
+            let sid = Sid::new(sid)?;
+            let known = a.sid_name_checked(sid.as_str())?;
+            if listed || foreign::made(&sid) && known.is_some_and(|(_, user)| user != group) {
+                found = Some(sid);
+                break;
+            }
+        }
+        let Some(sid) = found else {
+            return Ok(None);
+        };
+        let here = Identity::Windows { name: None, sid };
+        let who = if group { Subject::Group } else { Subject::User };
+        let enters = folders.iter().all(|q| foreign::enters(q, group, id));
+        Ok(Some((who(here), enters)))
+    };
+    let (policy, left_out) = foreign::to_windows(&unix, dir, entry.group.as_ref(), account)?;
+    // Such a mode does not say what the rules of a closed file should be. Only
+    // undo what an earlier mode gave it, which always names the owner.
+    if policy == Permissions::rules(vec![])
+        && let Some(live) = live
+        && let Some(rules) = crate::rules::capture(live, a)?.and_then(|v| v.access)
+    {
+        let ours = |row: &Rule| row.subject == Subject::Special(Special::Owner);
+        if rules.controls == Controls::CLOSED && !rules.rows.iter().any(ours) {
+            return Ok(None);
+        }
+    }
+    Ok(Some((policy, left_out)))
+}
+pub(super) fn project_permissions(
+    tree: &Tree,
+    entries: &Entries,
+    p: &Path,
+    entry: &mut Entry,
+    options: Restore,
+    apply: bool,
+    verbose: bool,
+) -> Result<()> {
+    let odd = cfg!(windows) && entry.unknown.contains(crate::fields::Fields::WINDOWS_PERMS);
+    if entry.sides().0.is_none() && entry.sides().1.is_some() && !odd {
+        *entry.sides_mut().0 = convert(tree, entries, p, entry, options.permissive)?;
+    }
+    let kind = entry.kind;
+    let (local, foreign) = entry.sides_mut();
+    *foreign = None;
+    let Some(policy) = local else {
+        return Ok(());
+    };
+    let (direct_access, direct_audit) = if policy.ordered() && kind.detailed() {
+        let mut probe = p;
+        loop {
+            match Object::inspect(&tree.root, probe) {
+                Ok(mut live) => {
+                    if apply {
+                        live.prepare()?;
+                    }
+                    break crate::rules::direct(policy, &live)?;
+                }
+                Err(err) if err.kind() == io::ErrorKind::NotFound && probe != Path::new(".") => {
+                    probe = crate::relpath::parent_of(probe)
+                }
+                Err(err) => return Err(err.into()),
+            }
+        }
+    } else {
+        (false, false)
+    };
+    if !direct_audit && policy.audit.is_some() {
+        if verbose {
+            crate::report::notice!(
+                "warning: {}: perms: audit and alarm rules not supported here",
+                display(p)
+            );
+        }
+        policy.audit = None;
+        if policy.classes.is_none() && policy.access.is_none() {
+            *local = None;
+            return Ok(());
+        }
+    }
+    // Nor can they say what new files get, which `translate` then refuses.
+    let lacking =
+        !kind.lists() && (policy.default.is_some() || !direct_access && policy.mask().is_some());
+    if !direct_access && policy.access.is_some() || lacking {
+        let permissive = options.permissive;
+        // Audit rules that this object holds itself need no translation.
+        let audit = policy.audit.take();
+        let projection = crate::translation::translate(policy, kind, permissive)?;
+        if apply || verbose {
+            let note = format!(
+                "perms: simplified to {}, {}",
+                crate::perms::letters(projection.policy.stat_mode().unwrap_or_default()),
+                projection.report(kind, permissive)
+            );
+            tree.notes.add(p, note);
+        }
+        *policy = Permissions {
+            audit,
+            ..projection.policy
+        };
+    }
+    Ok(())
+}

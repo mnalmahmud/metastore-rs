@@ -1,0 +1,45 @@
+#!/bin/sh
+set -eu
+# Git supplies the active index. A partial commit uses a temporary one.
+gitdir=$(git rev-parse --absolute-git-dir)
+index=$(git rev-parse --path-format=absolute --git-path index)
+case "$index" in
+    "$gitdir"/next-index-*.lock)
+        echo "warning: this may be a partial commit, so .metadata stays the same" >&2
+        exit 0 ;;
+esac
+conflicts=$(git ls-files --unmerged)
+[ -z "$conflicts" ] || exit 1
+if git check-ignore -q -- .metadata; then
+    echo "warning: Git ignores .metadata, so nothing is saved" >&2
+    exit 0
+else
+    [ "$?" = 1 ] || exit 1
+fi
+# A reliable executable-bit mismatch appears as a 100644/100755 transition.
+if [ "$(git config --bool --default true core.fileMode)" = true ]; then
+    changes=$(git diff-files --raw --no-renames --)
+    mismatch=$(printf '%s\n' "$changes" | grep -E '^:(100644 100755|100755 100644) ' || :)
+    if [ -n "$mismatch" ]; then
+        printf 'error: stage or revert these changes of the executable bit first\n%s\n' "$mismatch" >&2
+        exit 1
+    fi
+fi
+# Git can bring in another .metadata without a restore, as in a clone, a reset or
+# a merge that stopped. Saving then would silently undo what it records.
+synced=$(git rev-parse --git-path metastore-synced)
+if [ -e .metadata ] && [ "${METASTORE_KEEP:-}" != 1 ] &&
+    [ "$(cat "$synced" 2>/dev/null)" != "$(git hash-object --no-filters .metadata)" ]; then
+    status=0
+    metastore diff >&2 || status=$?
+    # Any other number means that it could not compare them, and it said why.
+    [ "$status" != 1 ] || cat >&2 <<'END'
+error: .metadata has changes that are not restored
+Run `metastore restore` to use them, or commit with METASTORE_KEEP=1 in front to
+keep what is there now.
+END
+    [ "$status" = 0 ] || exit 1
+fi
+metastore save
+git add -- .metadata
+git hash-object --no-filters .metadata >"$synced"

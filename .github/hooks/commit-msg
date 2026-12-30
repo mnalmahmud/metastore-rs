@@ -1,0 +1,15 @@
+#!/bin/sh
+# Check the title of a commit, as a Git hook and in CI. CONTRIBUTING.md explains it.
+title=$(sed -n '/^#/d; /./{p;q;}' "$1")
+fail() {
+    printf '%s\n  %s\nSee "Commits and versions" in CONTRIBUTING.md.\n' "$1" "$title" >&2
+    exit 1
+}
+case $title in
+    'Merge '* | *'(deps): '*) exit 0 ;; # written by Git and by Renovate
+esac
+printf '%s\n' "$title" |
+    grep -qE '^(feat|fix|perf|refactor|test|docs|build|ci|chore|revert)(\([a-z0-9-]+\))?!?: [^ ]' ||
+    fail "The title must look like \`fix(freebsd): keep the access list\`:"
+[ "${#title}" -le 72 ] || fail "The title is longer than 72 characters:"
+case $title in *.) fail "The title must not end with a full stop:" ;; esac

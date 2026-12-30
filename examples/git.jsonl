@@ -1,0 +1,3 @@
+{"metastore":1,"git":true,"fields":["perms","xattrs.user","caps"]}
+{"path":".","type":"dir","perms":"rwxr-xr-x"}
+{"path":"run","type":"file","perms":"rwxr-xr-x"}

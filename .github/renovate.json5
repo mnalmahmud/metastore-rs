@@ -1,0 +1,30 @@
+{
+  $schema: 'https://docs.renovatebot.com/renovate-schema.json',
+  extends: ['config:recommended', 'schedule:weekly', ':semanticCommits'],
+  minimumReleaseAge: '7 days', // time for others to notice a malicious version; security fixes do not wait
+  packageRules: [
+    {
+      // One pull request for all of these; a major version gets its own.
+      groupName: 'Rust libraries',
+      matchManagers: ['cargo'],
+      matchUpdateTypes: ['minor', 'patch'],
+    },
+    {
+      groupName: 'actions',
+      matchManagers: ['github-actions'],
+    },
+    {
+      // The same version is in mise.toml and rust-toolchain.toml.
+      groupName: 'Rust',
+      matchManagers: ['mise', 'rust-toolchain'],
+      matchDepNames: ['rust'],
+    },
+    {
+      // Its repository has other programs with versions of their own.
+      matchManagers: ['mise'],
+      matchDepNames: ['cargo-audit'],
+      overrideDatasource: 'crate',
+      overridePackageName: 'cargo-audit',
+    },
+  ],
+}

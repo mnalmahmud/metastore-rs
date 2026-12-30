@@ -1,0 +1,23 @@
+#!/bin/sh
+# Shared restoration entry point for the example hooks.
+set -eu
+[ -f .metadata ] && [ ! -L .metadata ] || exit 0
+# Git can retain rebase state until post-rewrite returns.
+for state in rebase-merge rebase-apply MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD sequencer
+do
+    case "${1:-}:$state" in
+        rebase:rebase-merge|rebase:rebase-apply) continue ;;
+    esac
+    path=$(git rev-parse --git-path "$state")
+    [ ! -e "$path" ] || exit 0
+done
+conflicts=$(git ls-files --unmerged)
+[ -z "$conflicts" ] || exit 0
+status=0
+metastore restore || status=$?
+# Tells pre-commit that the files have this metadata.
+[ "$status" != 0 ] ||
+    git hash-object --no-filters .metadata >"$(git rev-parse --git-path metastore-synced)"
+# A changed mode makes files look edited until Git compares them again.
+git update-index -q --refresh || :
+exit "$status"

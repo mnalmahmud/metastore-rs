@@ -1,0 +1,25 @@
+name: Something doesn't work
+description: Report a bug
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what happened instead? Add the exact commands and messages.
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Your system, filesystem and version of metastore
+      description: "`metastore --version` shows the version."
+      placeholder: Debian 13, ext4, metastore 0.2.0
+    validations:
+      required: true
+  - type: textarea
+    id: snapshot
+    attributes:
+      label: Lines of the snapshot
+      description: "If you can, add the first line of `.metadata` and those of the files with the problem. Remove names that you don't want to be public."
+      render: json

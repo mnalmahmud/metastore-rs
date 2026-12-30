@@ -1,0 +1,56 @@
+[package]
+name = "metastore-rs"
+authors = ["Muhtasham Nawr al-Mahmud"]
+description = "Save, compare and restore file permissions, owners, ACLs and xattrs, with or without Git"
+keywords = ["permissions", "metadata", "acl", "xattr", "git"]
+categories = ["command-line-utilities", "filesystem"]
+repository = "https://github.com/mnalmahmud/metastore-rs"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+license = "MIT"
+
+# The package is metastore-rs, the command and the library are metastore.
+[lib]
+name = "metastore"
+
+[[bin]]
+name = "metastore"
+path = "src/main.rs"
+
+[dependencies]
+anstream = "1"
+anstyle = "1"
+clap = { version = "4", features = ["derive"] }
+clap_complete = "4"
+gix = { version = "0.91", default-features = false, features = ["index", "sha1", "sha256"] }
+ignore = "0.4"
+jiff = { version = "1", default-features = false, features = ["std"] }
+libc = "0.2"
+linux-raw-sys = { version = "0.12", features = ["general", "ioctl"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+thiserror = "2"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs", "process"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Wdk_Foundation",
+    "Wdk_Storage_FileSystem",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_IO",
+    "Win32_System_Threading",
+] }
+
+[target.'cfg(target_env = "musl")'.dependencies]
+# Saving many files takes about 10% longer with the allocator of musl.
+mimalloc = { version = "3", default-features = false }
+
+[profile.release]
+codegen-units = 1
+lto = "fat"

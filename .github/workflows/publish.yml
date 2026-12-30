@@ -1,0 +1,62 @@
+# Upload a version to crates.io and AUR once its GitHub release is published.
+# crates.io trusts this file by its name, so there is no token to store.
+name: Publish
+on:
+  release:
+    types: [published]
+permissions:
+  contents: read
+concurrency: # never stop an upload
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  crates-io:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write # shows crates.io which workflow this is
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Log in to crates.io
+        id: login
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+      - name: Publish
+        run: cargo publish --locked
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.login.outputs.token }}
+
+  aur:
+    needs: crates-io # which the package downloads from
+    if: ${{ !contains(github.ref_name, '-') }} # AUR allows no version such as 1.0.0-rc.1
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    environment: aur # only version tags can read its key
+    steps:
+      - name: Update the package
+        shell: bash
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          cd "$RUNNER_TEMP"
+          (umask 077 && echo "$AUR_SSH_KEY" >key)
+          echo "$AUR_HOST_KEY" >hosts
+          export GIT_SSH_COMMAND="ssh -i $PWD/key -o IdentitiesOnly=yes -o UserKnownHostsFile=$PWD/hosts"
+          git clone "$AUR_URL" aur
+          cd aur
+          if grep -qx "pkgver=$version" PKGBUILD; then exit; fi # this ran before
+          curl -fsSL --retry 5 --retry-all-errors -o ../crate "https://static.crates.io/crates/metastore-rs/metastore-rs-$version.crate"
+          sum=$(sha256sum <../crate | cut -d ' ' -f 1)
+          sed -i "s/^pkgver=.*/pkgver=$version/; s/^pkgrel=.*/pkgrel=1/; s/^sha256sums=.*/sha256sums=('$sum')/" PKGBUILD
+          sed -i "s/pkgver = .*/pkgver = $version/; s/pkgrel = .*/pkgrel = 1/; s/sha256sums = .*/sha256sums = $sum/
+            s/metastore-rs-[0-9.]*[0-9]/metastore-rs-$version/g" .SRCINFO
+          git config user.name "metastore-rs CI"
+          git config user.email "mnalmahmud@users.noreply.github.com"
+          git commit -am "Update to $version"
+          git push origin HEAD:master
+        env:
+          AUR_URL: ssh://aur@aur.archlinux.org/metastore-rs.git
+          AUR_HOST_KEY: aur.archlinux.org ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEuBKrPzbawxA/k2g6NcyV5jmqwJ2s+zpgZGZ7tpLIcN
+          AUR_SSH_KEY: ${{ secrets.AUR_SSH_KEY }}

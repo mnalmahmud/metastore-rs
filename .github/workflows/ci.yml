@@ -1,0 +1,246 @@
+# Test every pull request on every system. release.yml builds the programs.
+name: CI
+on: # not for main: GitHub only lets commits in that `passed` in a pull request
+  pull_request:
+permissions:
+  contents: read
+concurrency: # a newer run replaces an older one
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: always
+defaults:
+  run:
+    shell: bash # unlike the default, stops if a command before a pipe fails
+
+jobs:
+  # What does not depend on the system.
+  checks:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    outputs:
+      code: ${{ steps.changes.outputs.code }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # every commit
+      - name: Look for changes that the other jobs test
+        id: changes
+        run: |
+          code=true # also if git fails
+          # A pull request is checked out merged, so the commit before is main.
+          if git diff --quiet HEAD^1 HEAD -- . ':!*.md' \
+              ':!.github/ISSUE_TEMPLATE' ':!.github/renovate.json5'; then
+            code=false
+          fi
+          echo "code=$code" >>"$GITHUB_OUTPUT"
+      - name: Check commit messages
+        run: |
+          for commit in $(git rev-list "$BASE..$HEAD"); do
+            git show -s --format=%B "$commit" >"$RUNNER_TEMP/message"
+            sh .github/hooks/commit-msg "$RUNNER_TEMP/message"
+          done
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+      - name: Set up mise
+        uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
+        with:
+          install: false # rustup is already here
+      - name: Audit libraries
+        run: mise run audit
+      - name: Lint shell scripts
+        run: mise run shellcheck
+      - name: Lint workflows
+        run: mise run arbitre
+      - name: Check formatting
+        run: cargo fmt --check
+      - name: Check the minimum Rust version
+        run: |
+          minimum=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)
+          rustup toolchain install "$minimum" --profile minimal
+          cargo "+$minimum" check --locked --all-targets
+
+  # Each system lints for itself, because the linter only sees the code for its system.
+  linux:
+    name: linux (${{ matrix.arch }})
+    needs: checks
+    if: needs.checks.outputs.code == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, os: ubuntu-26.04 }
+          - { arch: aarch64, os: ubuntu-26.04-arm }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      CARGO_BUILD_TARGET: ${{ matrix.arch }}-unknown-linux-musl
+    steps:
+      - &checkout
+        name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install dependencies
+        run: |
+          rustup target add "$CARGO_BUILD_TARGET"
+          sudo apt-get update
+          sudo apt-get install -y acl musl-tools
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - &lint
+        name: Lint
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Run tests
+        run: cargo check-all && cp "target/$CARGO_BUILD_TARGET/release/metastore" .
+      - name: Run tests on tmpfs
+        # The disk is ext4. It takes fewer attributes and has projects, so some tests
+        # have nothing to check there.
+        run: TMPDIR=/dev/shm cargo test --locked --release --test linux
+      - &root
+        name: Run root tests
+        run: sudo sh tests/native/root.sh metastore
+      - name: Run root tests in a VM
+        if: matrix.arch == 'x86_64'
+        run: |
+          sudo apt-get install -y --no-install-recommends linux-image-virtual \
+            qemu-system-x86 cpio zstd attr libcap2-bin e2fsprogs btrfs-progs \
+            xfsprogs f2fs-tools nfs-kernel-server
+          sudo chmod a+r /boot/vmlinuz-*
+          sudo chmod a+rw /dev/kvm
+          release=$(find /lib/modules -maxdepth 1 -name '*-generic' -printf '%f\n' | sort -V | tail -n 1)
+          for check in ext4 filesystems smack selinux; do
+            bash tests/native/linux_guest.sh metastore "$release" "$check"
+          done
+
+  macos:
+    needs: checks
+    if: needs.checks.outputs.code == 'true'
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - *checkout
+      - *lint
+      - name: Run tests
+        run: cargo check-all && cp target/release/metastore .
+      - *root
+
+  windows:
+    name: windows (${{ matrix.arch }})
+    needs: checks
+    if: needs.checks.outputs.code == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, os: windows-2025 }
+          - { arch: aarch64, os: windows-11-arm }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - *checkout
+      - *lint
+      - name: Run tests
+        shell: pwsh # Git Bash lets an administrator read every file
+        run: cargo check-all
+      - name: Run tests on ReFS, a new disk and a network drive
+        if: matrix.arch == 'x86_64' # they do not depend on the processor
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          function check($where, $skip) {
+            $env:TMP = $env:TEMP = $where
+            cargo test --locked --release --lib -- @skip
+          }
+          foreach ($disk in @('R', 'ReFS', 20480), @('N', 'NTFS', 1024)) {
+            $letter, $type, $size = $disk
+            "create vdisk file=C:\$type.vhdx maximum=$size type=expandable
+            attach vdisk
+            create partition primary
+            assign letter=$letter" | diskpart
+            Format-Volume -DriveLetter $letter -FileSystem $type -Force
+            mkdir "${letter}:\tmp"
+          }
+          # The tests expect the rules of drive C, where Everyone has none.
+          icacls R:\tmp /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX'
+          check R:\tmp
+          # A new disk also has a rule for whoever creates a file, which every
+          # folder keeps as its own.
+          check N:\tmp @('--skip', 'rules_are_recorded_and_compared')
+          mkdir C:\share
+          New-SmbShare -Name share -Path C:\share -FullAccess Everyone
+          # There are no junctions there, and files in use stay in place.
+          check \\localhost\share @('--skip', 'junction', '--skip', 'names_never_leave', '--skip', 'a_file_in_use')
+
+  bsd:
+    name: bsd (${{ matrix.bsd }})
+    needs: checks
+    if: needs.checks.outputs.code == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - bsd: freebsd
+            version: '15.2'
+            install: pkg install -y rust git
+          - bsd: openbsd
+            version: '8.0'
+            # The image's own server is slow from here.
+            install: env PKG_PATH=https://cdn.openbsd.org/pub/OpenBSD/%v/packages/%a/ pkg_add -I rust rust-clippy git
+          - bsd: dragonflybsd
+            version: '6.4.2'
+            # Without the upgrade, the image's old OpenSSL stays, and cargo needs a newer one.
+            install: pkg upgrade -y && sudo pkg install -y rust git
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - *checkout
+      - name: Start VM
+        uses: cross-platform-actions/action@db61eca8a6cb4d8310b1822dc596b86eac820d4e # v1.9.0
+        with:
+          operating_system: ${{ matrix.bsd }}
+          version: ${{ matrix.version }}
+          cpu_count: 4
+          memory: 8G
+      - name: Install dependencies
+        shell: &vm cpa.sh {0} --sync-files none
+        run: sudo ${{ matrix.install }}
+      - name: Lint
+        shell: *vm
+        # OpenBSD's default limit is too small for the compiler.
+        run: ulimit -d "$(ulimit -Hd)" && cargo clippy --locked --all-targets -- -D warnings
+      - name: Run tests
+        shell: *vm
+        run: ulimit -d "$(ulimit -Hd)" && cargo check-all && cp target/release/metastore .
+      - name: Run root tests
+        shell: *vm
+        run: sudo sh tests/native/root.sh metastore
+      # The policies load only at boot. Their labels are tested, not their
+      # decisions, which would cut off the connection to the machine.
+      - name: Run filesystem tests, then load the label policies
+        if: matrix.bsd == 'freebsd'
+        shell: cpa.sh {0} --sync-files none --reboot
+        run: |
+          set -e
+          sudo touch /.metastore-test-guest
+          sudo sh tests/native/freebsd.sh metastore
+          for policy in biba mls lomac; do
+            printf 'mac_%s_load="YES"\nsecurity.mac.%s.enabled="0"\n' "$policy" "$policy"
+          done | sudo tee -a /boot/loader.conf
+      - name: Run label tests
+        if: matrix.bsd == 'freebsd'
+        shell: *vm
+        run: sudo sh tests/native/freebsd_labels.sh metastore
+
+  # The one check that GitHub requires for main. Jobs that were not needed are skipped, which is fine.
+  passed:
+    if: always()
+    # Name every job here: main waits only for these.
+    needs: [checks, linux, macos, windows, bsd]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - name: Look for failed jobs
+        run: ${{ !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}

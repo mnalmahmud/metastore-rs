@@ -1,0 +1,8 @@
+#!/bin/sh
+# Stands in for the program in tests/hooks.rs and records each call.
+echo "$*" >>calls
+case "$1" in
+    diff) exit "${DIFF_STATUS:-1}" ;;
+    save) exit "${SAVE_STATUS:-0}" ;;
+    restore) exit "${RESTORE_STATUS:-0}" ;;
+esac

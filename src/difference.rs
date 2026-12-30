@@ -1,0 +1,261 @@
+//! The saved and the present value of everything that restore would change.
+#![forbid(unsafe_code)]
+use crate::{
+    Result,
+    accounts::SystemAccounts,
+    bytes::RawBytes,
+    effect::Effect,
+    entry::{Entry, Kind},
+    fields::Fields,
+    identity::Identity,
+    native::Object,
+    perms::Perms,
+    report::Component,
+    snapshot::{Entries, display},
+};
+use serde::{Serialize, Serializer};
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+
+/// One thing that differs from the snapshot. [`crate::Report`] prints them as the
+/// program does, and `Serialize` gives the form of `metastore diff --json`.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[non_exhaustive]
+pub struct Difference {
+    /// Where, relative to the top of the tree.
+    #[serde(serialize_with = "path")]
+    pub path: PathBuf,
+    /// The field that restore would change: `perms`, `default`, `owner`, `group`,
+    /// `project`, `flags`, `xattrs`, `caps`, `time`, and on Windows
+    /// `windows_perms` and `windows_owner`. Or `missing` if the path does not
+    /// exist, `type` if it is something else than was saved, and `unrecorded` if
+    /// only the snapshot lacks it. `extra` is an empty folder that `prune` would
+    /// remove. Those four have the types of the snapshot as values.
+    pub property: &'static str,
+    /// Which attribute or flag. Security labels are attributes too.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// What the snapshot says, and what restore would make it. Null if there is
+    /// none, and `None` if the value cannot be shown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub saved: Option<Value>,
+    /// What it is now, written in the same way.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub now: Option<Value>,
+}
+fn path<S: Serializer>(path: &Path, s: S) -> std::result::Result<S::Ok, S::Error> {
+    s.serialize_str(&display(path))
+}
+impl Difference {
+    fn new(path: &Path, property: &'static str) -> Self {
+        Self {
+            path: path.into(),
+            property,
+            name: None,
+            saved: None,
+            now: None,
+        }
+    }
+    pub(crate) fn kinds(
+        path: &Path,
+        property: &'static str,
+        saved: Option<Kind>,
+        now: Option<Kind>,
+    ) -> Self {
+        Self {
+            saved: Some(json!(saved)),
+            now: Some(json!(now)),
+            ..Self::new(path, property)
+        }
+    }
+    /// Whether the values are types, not metadata.
+    pub(crate) fn is_kind(&self) -> bool {
+        matches!(self.property, "missing" | "type" | "extra" | "unrecorded")
+    }
+    /// What restore would say about a path that it cannot bring back: it only
+    /// creates folders, and never replaces anything.
+    pub fn problem(&self) -> Option<String> {
+        let kind = |v: &Option<Value>| Kind::deserialize(v.as_ref()?).ok();
+        let saved = kind(&self.saved)?;
+        let reason = match self.property {
+            "missing" if saved != Kind::Dir => misplaced(saved, None),
+            "type" => misplaced(saved, kind(&self.now)),
+            _ => return None,
+        };
+        Some(format!("{}: {reason}", display(&self.path)))
+    }
+}
+
+/// Why a path with something else in its place, or nothing, stays as it is.
+pub(crate) fn misplaced(saved: Kind, now: Option<Kind>) -> String {
+    match now {
+        None => "missing".into(),
+        Some(now) => format!("{} now, but {} was saved", now.words(), saved.words()),
+    }
+}
+
+struct Found<'a> {
+    path: &'a Path,
+    rows: Vec<Difference>,
+}
+impl Found<'_> {
+    fn add(&mut self, of: Component, name: Option<String>, now: Value, saved: Value) {
+        if now != saved {
+            self.rows.push(Difference {
+                name,
+                saved: Some(saved),
+                now: Some(now),
+                ..Difference::new(self.path, of.label())
+            });
+        }
+    }
+    fn has(&self, of: Component) -> bool {
+        self.rows.iter().any(|row| row.property == of.label())
+    }
+}
+
+/// Put values to planned effects. The effects alone decide what differs, so a
+/// value that cannot be read back only leaves the values out.
+pub(crate) fn find(
+    p: &Path,
+    obj: &Object,
+    e: &Entry,
+    effects: &[Effect],
+    accounts: &SystemAccounts,
+) -> Result<Vec<Difference>> {
+    let mut found = Found {
+        path: p,
+        rows: vec![],
+    };
+    let mut live = None;
+    // An access list that goes away also shows in the mode, so show both at once.
+    let perms = effects.iter().filter(|e| e.component() == Component::Perms);
+    let mode_only = simple(e) && perms.count() == 1;
+    for effect in effects {
+        let of = effect.component();
+        match effect {
+            Effect::Owner(_) => {
+                let name = accounts.user_name_checked(obj.meta.uid)?;
+                let id = Identity::observed(obj.meta.uid, name)?;
+                found.add(of, None, json!(id), json!(e.owner));
+            }
+            Effect::Group(_) => {
+                let name = accounts.group_name_checked(obj.meta.gid)?;
+                let id = Identity::observed(obj.meta.gid, name)?;
+                found.add(of, None, json!(id), json!(e.group));
+            }
+            #[cfg(windows)]
+            Effect::WindowsOwner(before, _) => {
+                let (id, _) = crate::rules::identity(before.clone(), accounts)?;
+                found.add(of, None, json!(id), json!(e.windows_owner));
+            }
+            Effect::Mode(mode) if mode_only => {
+                let mode = crate::perms::letters(*mode);
+                found.add(of, None, letters(obj.meta.mode), mode.into());
+            }
+            Effect::Project(before, _) => {
+                let names = crate::project::Projects::of(accounts)?;
+                let id = Identity::observed(*before, names.name(*before).map(Into::into))?;
+                found.add(of, None, json!(id), json!(e.project));
+            }
+            Effect::Flags(before, after) => {
+                for (name, on) in crate::flags::changed(*before, *after) {
+                    found.add(of, Some(name.into()), json!(!on), json!(on));
+                }
+            }
+            Effect::Attr(batch) => {
+                for (name, change) in crate::xattrs::changes(batch) {
+                    let value = |v: &Option<Vec<u8>>| json!(v.as_deref().map(RawBytes::from));
+                    found.add(of, Some(name), value(&change.before), value(&change.after));
+                }
+            }
+            Effect::Time(before, after) => found.add(of, None, json!(before), json!(after)),
+            Effect::Label(label, before, after) => {
+                let value = |v: &Option<Vec<u8>>| json!(v.as_deref().map(RawBytes::from));
+                found.add(of, Some(label.key().into()), value(before), value(after));
+            }
+            // One access list can need several effects.
+            _ if found.has(of) => (),
+            _ => {
+                let live = live.get_or_insert_with(|| {
+                    let families = [Fields::PERMS, Fields::LOG, Fields::CAPS];
+                    let families = Fields::new(&families);
+                    crate::capture::capture(
+                        obj,
+                        p,
+                        accounts,
+                        &Entries::new(),
+                        families,
+                        &mut vec![],
+                    )
+                });
+                if let Ok(live) = live {
+                    captured(&mut found, of, live, e);
+                }
+            }
+        }
+    }
+    // A change of owner also renews a mode or capabilities that are right.
+    let renewed = |of| {
+        let owner = found.has(Component::Owner) || found.has(Component::Group);
+        if of == Component::Caps {
+            return owner;
+        }
+        of == Component::Perms && owner
+    };
+    let mut bare: Vec<_> = effects.iter().map(Effect::component).collect();
+    // Without the live values, nobody knows that they are right.
+    let unread = matches!(live, Some(Err(_)));
+    bare.retain(|of| !found.has(*of) && (unread || !renewed(*of)));
+    for of in bare {
+        if !found.has(of) {
+            found.rows.push(Difference::new(p, of.label()));
+        }
+    }
+    Ok(found.rows)
+}
+fn letters(mode: u32) -> Value {
+    crate::perms::letters(mode).into()
+}
+/// Whether the permissions are basic ones and nothing else.
+fn simple(e: &Entry) -> bool {
+    let policy = e.sides().0.as_ref();
+    policy.is_none_or(|v| !v.ordered() && v.mask().is_none())
+}
+fn captured(found: &mut Found, of: Component, live: &Entry, e: &Entry) {
+    match of {
+        Component::Perms => {
+            let (Some(live), Some(wanted)) = (live.sides().0, e.sides().0) else {
+                return;
+            };
+            let mut live = live.clone();
+            // Rules for the log are only managed if there are some.
+            if wanted.audit.is_none() {
+                live.audit = None;
+            }
+            let shown = |v| {
+                json!(if cfg!(windows) {
+                    Perms::windows(v)
+                } else {
+                    Perms::unix(v)
+                })
+            };
+            found.add(of, None, shown(&live), shown(wanted));
+        }
+        Component::Default => {
+            let shown = |e: &Entry| {
+                let default = e.permissions.as_ref().and_then(|v| v.default.as_deref());
+                json!(default.map(Perms::default))
+            };
+            found.add(of, None, shown(live), shown(e));
+        }
+        Component::Caps => {
+            if let (Some(live), Some(wanted)) =
+                (live.security.capabilities, e.security.capabilities)
+            {
+                found.add(of, None, json!(live), json!(wanted));
+            }
+        }
+        _ => (),
+    }
+}

@@ -1,0 +1,6 @@
+/dump/
+/target/
+__pycache__/
+*~
+
+/.build/

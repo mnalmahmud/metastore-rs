@@ -1,0 +1,5 @@
+# Pinned so a new compiler's lints cannot break CI. The minimum supported
+# version is rust-version in Cargo.toml.
+[toolchain]
+channel = "1.101.0"
+components = ["rustfmt", "clippy"]

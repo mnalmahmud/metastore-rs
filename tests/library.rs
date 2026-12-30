@@ -1,0 +1,74 @@
+//! The commands as another program would call them.
+#![cfg(unix)]
+mod common;
+use common::Tree;
+use metastore::{ErrorKind, Metastore, Restore};
+use serde_json::json;
+use std::sync::{Arc, Mutex};
+
+#[test]
+fn library_works_on_any_directory_and_reports_to_its_caller() {
+    // The working directory of the process stays elsewhere.
+    let t = Tree::new();
+    let heard = Arc::new(Mutex::new(Vec::<String>::new()));
+    let listener = heard.clone();
+    let mut m = Metastore::new(t.0.path(), move |s| listener.lock().unwrap().push(s.into()));
+    // The folder and the file in it.
+    let saved = m.save(&[]).unwrap();
+    assert_eq!((saved.entries, saved.changed), (2, 2));
+    // What is new or gone counts as changed.
+    for (exists, entries) in [(true, 3), (false, 2)] {
+        if exists {
+            t.file("brief", 0o600);
+        } else {
+            std::fs::remove_file(t.path("brief")).unwrap();
+        }
+        let saved = m.save(&[]).unwrap();
+        assert_eq!((saved.entries, saved.changed), (entries, 1));
+    }
+    assert!(t.path(".metadata").exists());
+    t.chmod("item", 0o644);
+
+    let mut found = vec![];
+    m.diff(&[], Restore::default(), |d| {
+        found.push(d);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].path.to_str(), Some("item"));
+    assert_eq!(found[0].now, Some(json!("rw-r--r--")));
+    // An error of the caller stops the command.
+    t.file("other", 0o600);
+    m.save(&["other".into()]).unwrap();
+    t.chmod("other", 0o644);
+    let mut calls = 0;
+    let stop = |_| {
+        calls += 1;
+        Err(std::io::Error::other("enough"))
+    };
+    let err = m.diff(&[], Restore::default(), stop).unwrap_err();
+    assert_eq!((err.to_string().as_str(), calls), ("enough", 1));
+    m.restore(&["item".into()], Restore::default()).unwrap();
+    assert_eq!(t.mode("item"), 0o600);
+
+    let mut text = vec![];
+    m.dump(&[], &mut text).unwrap();
+    assert_eq!(String::from_utf8(text).unwrap(), t.snapshot());
+
+    std::fs::remove_file(t.path("item")).unwrap();
+    let err = m.restore(&[], Restore::default()).unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::Incomplete);
+    // FreeBSD also names the attributes that only root may read.
+    let missing = "error: item: missing";
+    assert!(
+        heard.lock().unwrap().iter().any(|s| s == missing),
+        "{heard:?}"
+    );
+    fn shared<T: Send + Sync>(_: &T) {}
+    shared(&m);
+    let err = m.restore(&["typo".into()], Restore::default()).unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::Invalid);
+    m.file = "absent".into();
+    assert_eq!(m.dump(&[], vec![]).unwrap_err().kind(), ErrorKind::Failed);
+}

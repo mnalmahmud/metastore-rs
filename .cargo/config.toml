@@ -1,0 +1,8 @@
+# `cargo check-all` runs every test on the release binary. Reading the umask
+# changes it for a moment outside Linux, so the tests must not overlap.
+[alias]
+check-all = "test --locked --release --no-fail-fast -- --include-ignored --test-threads=1"
+
+# The program must also start where Microsoft's runtime was never installed.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]
