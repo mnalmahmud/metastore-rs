@@ -56,12 +56,17 @@ pub fn install() -> Result<(), String> {
     for (name, text) in HOOKS {
         // Git on Windows also runs hooks with its own line ends.
         let text = text.replace("\r\n", "\n");
-        match fs::read(dir.join(name)) {
+        let path = dir.join(name);
+        // Reading a pipe would wait forever.
+        let found = match fs::metadata(&path) {
+            Ok(meta) if !meta.is_file() => Ok(vec![]),
+            _ => fs::read(&path),
+        };
+        match found {
             Ok(found) if found == text.as_bytes() => (),
             Err(err) if err.kind() == io::ErrorKind::NotFound => missing.push((name, text)),
             Err(err) => return Err(failed(err)),
             Ok(_) => {
-                let path = dir.join(name);
                 return Err(format!(
                     "{}: another hook, or one of another version, is already there",
                     path.display()
@@ -81,22 +86,26 @@ pub fn install() -> Result<(), String> {
         made.push(path);
         file.write_all(text.as_bytes())
     });
+    // Git ignores a hook that nobody may run, such as one copied from an archive.
+    #[cfg(unix)]
+    let result = result.and_then(|()| {
+        HOOKS.iter().try_for_each(|(name, _)| {
+            use std::os::unix::fs::PermissionsExt;
+            let path = dir.join(name);
+            let meta = fs::symlink_metadata(&path)?;
+            let mode = meta.permissions().mode();
+            // What a link leads to belongs to somebody else.
+            if meta.is_file() && mode & 0o111 == 0 {
+                let mode = fs::Permissions::from_mode(mode | (mode & 0o444) >> 2);
+                fs::set_permissions(path, mode)?;
+            }
+            Ok(())
+        })
+    });
     if result.is_err() {
         for path in made {
             let _ = fs::remove_file(path);
         }
     }
-    result.map_err(failed)?;
-    // Git ignores a hook that nobody may run, such as one copied from an archive.
-    #[cfg(unix)]
-    for (name, _) in HOOKS {
-        use std::os::unix::fs::PermissionsExt;
-        let path = dir.join(name);
-        let mode = fs::metadata(&path).map_err(failed)?.permissions().mode();
-        if mode & 0o111 == 0 {
-            let mode = fs::Permissions::from_mode(mode | (mode & 0o444) >> 2);
-            fs::set_permissions(path, mode).map_err(failed)?;
-        }
-    }
-    Ok(())
+    result.map_err(failed)
 }

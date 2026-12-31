@@ -169,6 +169,9 @@ git add .metadata
   contradict each other, that file is left alone.
 - **Privileges.** Owners, project IDs, labels, capabilities, trusted attributes
   and system flags usually need root. `restore` names what it could not change.
+- **`git checkout FILE`** and `git restore FILE` write a new file with ordinary
+  permissions, and no hook puts the old ones back. Run `metastore restore FILE`
+  after that.
 - **IMA signatures** belong to the exact contents of a file. Run `save` after you
   change a signed file, or `restore` puts the old signature back.
 - **Memory** grows with the number of paths: about 680 MiB for one million files.
