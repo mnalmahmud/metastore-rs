@@ -859,7 +859,10 @@ fn audit_rules_are_restored_and_integrity_labels_stay() -> Result<()> {
     fs::write(t.path("Sub/new/deep"), b"x")?;
     // Nor does a folder in between stop them that shows its owner nothing.
     fs::create_dir(t.path("Sub/new/closed"))?;
-    fs::write(t.path("Sub/new/closed/deep"), b"x")?;
+    let deep = t.path("Sub/new/closed/deep");
+    fs::write(&deep, b"x")?;
+    // PowerShell has to read its rules below.
+    icacls(&deep, &["/grant", "*S-1-1-0:F"])?;
     let only = ["/inheritance:r", "/grant:r", "*S-1-5-32-546:R"];
     icacls(&t.path("Sub/new/closed"), &only)?;
     let found = t.diff()?;
