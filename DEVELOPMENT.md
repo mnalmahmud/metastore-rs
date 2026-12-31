@@ -263,7 +263,6 @@ stays, and `save` on Unix says so.
 
 ## Not done yet
 
-- `release.yml` and `publish.yml` have never run. Version 0.1.0 was uploaded by hand.
 - Signing the macOS program, which needs a paid Apple Developer account, and the
   Windows one, which needs a paid certificate.
 - On Windows: company (domain) accounts, which need a server of their own, and
