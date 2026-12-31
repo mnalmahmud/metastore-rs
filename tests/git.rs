@@ -62,6 +62,40 @@ fn git_exclusion_sources_and_parent_rules() {
     }
 }
 #[test]
+fn odd_ignore_lines_mean_the_same_as_in_git() {
+    let t = Tree::git();
+    for d in ["build", "private", "scratch"] {
+        fs::create_dir(t.path(d)).unwrap();
+    }
+    // Git takes braces as they are, and skips what is no pattern or no text.
+    let odd = b"foo{\n{build,dist}\n[z-a]\na\\\n# f\xfcr\ncaf\xe9/\n";
+    fs::write(t.path(".gitignore"), [&odd[..], b"/private/\n"].concat()).unwrap();
+    let exclude = [&odd[..], b"/scratch/\n"].concat();
+    fs::write(t.path(".git/info/exclude"), exclude).unwrap();
+    fs::write(
+        t.path(".metadata"),
+        "{\"metastore\":1,\"git\":true,\"ignore\":[\"foo{\",\"{build,dist}\"]}\n",
+    )
+    .unwrap();
+    t.run(0, &["save"]);
+    t.entry("build");
+    assert!(!t.snapshot().contains("private"));
+    assert!(!t.snapshot().contains("scratch"));
+    t.run(0, &["diff"]);
+}
+#[test]
+fn ignore_rules_follow_the_case_setting_of_git() {
+    let t = Tree::git();
+    fs::create_dir_all(t.path("a/build")).unwrap();
+    fs::write(t.path(".gitignore"), "/A/Build/\n").unwrap();
+    for (setting, saved) in [("false", true), ("true", false)] {
+        let _ = fs::remove_file(t.path(".metadata"));
+        t.tool("git", &["config", "core.ignorecase", setting]);
+        t.run(0, &["save"]);
+        assert_eq!(t.snapshot().contains("a/build"), saved, "{setting}");
+    }
+}
+#[test]
 fn an_empty_home_names_no_ignore_file() {
     let t = Tree::git();
     fs::create_dir_all(t.path(".config/git")).unwrap();
