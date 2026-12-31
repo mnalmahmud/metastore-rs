@@ -2,7 +2,7 @@
 #![forbid(unsafe_code)]
 use serde::{
     Deserialize, Deserializer, Serializer,
-    de::{Error, IntoDeserializer, MapAccess, Visitor},
+    de::{Error, IntoDeserializer, MapAccess, SeqAccess, Visitor},
 };
 use std::{collections::BTreeMap, fmt, marker::PhantomData};
 
@@ -113,17 +113,38 @@ where
 
 /// Names in their written order, each with the bit it stands for.
 pub type Names = [(&'static str, u64)];
+/// Read a list of words one at a time, as a snapshot can have millions of them.
+pub fn words<'de, D: Deserializer<'de>>(
+    d: D,
+    each: impl FnMut(&str) -> Result<(), String>,
+) -> Result<(), D::Error> {
+    struct Words<F>(F);
+    impl<'de, F: FnMut(&str) -> Result<(), String>> Visitor<'de> for Words<F> {
+        type Value = ();
+        fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+            f.write_str("a list of words")
+        }
+        fn visit_seq<A: SeqAccess<'de>>(mut self, mut seq: A) -> Result<(), A::Error> {
+            while let Some(word) = seq.next_element::<String>()? {
+                (self.0)(&word).map_err(A::Error::custom)?;
+            }
+            Ok(())
+        }
+    }
+    d.deserialize_seq(Words(each))
+}
 /// People also write these lists, so any order is read.
 pub fn read_names<'de, D: Deserializer<'de>>(d: D, names: &'static Names) -> Result<u64, D::Error> {
     let mut bits = 0;
-    for word in Vec::<String>::deserialize(d)? {
+    words(d, |word| {
         let known = names.iter().find(|(name, _)| *name == word);
-        let (_, bit) = known.ok_or_else(|| D::Error::custom(unknown(&word, names)))?;
+        let (_, bit) = known.ok_or_else(|| unknown(word, names))?;
         if bits & bit != 0 {
-            return Err(D::Error::custom(format_args!("{word:?} is there twice")));
+            return Err(format!("{word:?} is there twice"));
         }
         bits |= bit;
-    }
+        Ok(())
+    })?;
     Ok(bits)
 }
 pub fn unknown(word: &str, names: &Names) -> String {

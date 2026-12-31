@@ -100,20 +100,19 @@ mod flags {
     }
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Fields, D::Error> {
         let mut on = Fields::default();
-        for word in Vec::<String>::deserialize(d)? {
+        crate::wire::words(d, |word| {
             let known = Fields::flags().find(|(name, _)| *name == word);
             let Some((_, flag)) = known else {
                 let names: Vec<_> = Fields::flags().map(|(name, _)| name).collect();
                 let names = names.join(", ");
-                return Err(D::Error::custom(format_args!(
-                    "unknown flag {word:?}, use {names}"
-                )));
+                return Err(format!("unknown flag {word:?}, use {names}"));
             };
             if on.contains(flag) {
-                return Err(D::Error::custom(format_args!("{word:?} is there twice")));
+                return Err(format!("{word:?} is there twice"));
             }
             on.set(flag, true);
-        }
+            Ok(())
+        })?;
         if on.is_empty() {
             return Err(D::Error::custom("empty value"));
         }
@@ -380,7 +379,7 @@ mod tests {
             (json!({"project":["a"]}), "invalid project"),
             (json!({"type":"link","project":1}), "project"),
             (json!({"flags":["nodmp"]}), "use append"),
-            (json!({"flags":{"nodump":true}}), "sequence"),
+            (json!({"flags":{"nodump":true}}), "list of words"),
             (json!({"type":"link","flags":["nodump"]}), "flags"),
             (json!({"time":1}), "string"),
             (json!({"xattrs":{"user":"a"}}), "names start with"),
