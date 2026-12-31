@@ -310,7 +310,7 @@ fn remove(dir: &File, name: &Path, kind: u32) -> io::Result<()> {
     };
     match inform(&file, FileDispositionInfoEx, &info) {
         Err(err) if unknown(&err) => {
-            let info = FILE_DISPOSITION_INFO { DeleteFile: true };
+            let info = FILE_DISPOSITION_INFO { DeleteFile: 1 };
             inform(&file, FileDispositionInfo, &info)
         }
         answer => answer,
