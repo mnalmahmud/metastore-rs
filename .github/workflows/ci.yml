@@ -31,28 +31,8 @@ jobs:
           fetch-depth: 0 # every commit
       - name: Look for the systems that this can change
         id: changes
-        run: |
-          # Leave out only what a system never compiles or runs, so that a file
-          # nobody thought of is tested everywhere.
-          untested=(':!*.md' ':!.github/ISSUE_TEMPLATE' ':!.github/aur' ':!.github/hooks'
-            ':!.github/check-version.sh' ':!.github/licenses.py' ':!.github/musl-COPYRIGHT'
-            ':!.github/renovate.json5' ':!.github/workflows/publish.yml'
-            ':!.github/workflows/release.yml' ':!install.ps1' ':!install.sh')
-          linux=(':!src/linux*' ':!tests/limits.rs' ':!tests/linux.rs' ':!tests/native/linux_*')
-          bsd=(':!src/bsd*' ':!tests/native/freebsd*')
-          windows=(':!src/windows*' ':!tests/windows.rs')
-          unix=(':!src/unix*' ':!tests/commands.rs' ':!tests/common' ':!tests/data' ':!tests/git.rs'
-            ':!tests/hooks.rs' ':!tests/library.rs' ':!tests/native/root.sh')
-          look() {
-            needed=true # also if git fails
-            # A pull request is checked out merged, so the commit before is main.
-            if git diff --quiet HEAD^1 HEAD -- . "${untested[@]}" "${@:2}"; then needed=false; fi
-            echo "$1=$needed" | tee -a "$GITHUB_OUTPUT"
-          }
-          look linux "${bsd[@]}" "${windows[@]}"
-          look macos "${linux[@]}" "${windows[@]}" # it shares src/bsd
-          look bsd "${linux[@]}" "${windows[@]}"
-          look windows "${linux[@]}" "${bsd[@]}" "${unix[@]}"
+        # A pull request is checked out merged, so the commit before is main.
+        run: bash .github/needed-systems.sh HEAD^1 | tee -a "$GITHUB_OUTPUT"
       - name: Check commit messages
         run: |
           for commit in $(git rev-list "$BASE..$HEAD"); do

@@ -99,8 +99,9 @@ All have file flags. Only Linux has project IDs.
 Pull requests are tested by `ci.yml`. A rule on GitHub only lets commits into
 `main` after its check `passed` succeeded for them, so nothing runs on `main`
 itself. `ci.yml` skips the systems that a change cannot reach: `src/windows` is
-only tested on Windows, and texts only get the quick checks. Tags are built by
-`release.yml`, which does not test again.
+only tested on Windows, and texts only get the quick checks.
+`bash .github/needed-systems.sh main` says which ones your commits need. Tags are
+built by `release.yml`, which does not test again.
 
 1. Choose the version from the commits since the last release, see
    [Commits and versions](CONTRIBUTING.md#commits-and-versions). Set it in
