@@ -176,7 +176,12 @@ impl<'a> Run<'a> {
         }
         for p in self.entries.keys().filter(|p| self.entries.directory(p)) {
             crate::signals::Interrupts::check()?;
-            if self.tree.skip(p, true) || self.tree.beyond(p) {
+            if self.tree.skip(p, true)
+                || self.tree.beyond(p)
+                || self.tree.index.active
+                    && !self.tree.index.required_parent(p)
+                    && self.tree.closed_directory(p).unwrap_or(true)
+            {
                 continue;
             }
             // Anything unusual is reported by the inspection that follows.
