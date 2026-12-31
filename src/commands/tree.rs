@@ -561,7 +561,11 @@ pub(super) fn reconcile(
         // the line may not have said so yet.
         let mut unknown = e.unknown.or(v.unknown);
         if first {
-            unknown = unknown.or(fields.missing(v).without(Fields::WINDOWS_PERMS));
+            let mut gaps = fields.missing(v).without(Fields::WINDOWS_PERMS);
+            if !e.flags.known().is_empty() {
+                gaps.set(Fields::FLAGS, false);
+            }
+            unknown = unknown.or(gaps);
         }
         e.unknown = unknown.and(fields.missing(e));
         if let (Some(original), Some(observed)) = (v.sides().0, e.sides().0) {

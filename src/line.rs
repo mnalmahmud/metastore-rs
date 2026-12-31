@@ -214,7 +214,7 @@ impl Line {
             caps => caps.map(Some),
         };
         if e.kind.regular() {
-            let flags = fields.and(Fields::all_flags());
+            let flags = fields.and(Fields::flags_of(e.kind));
             if !self.unknown.contains(Fields::FLAGS) {
                 e.flags = Flags::new(flags, e.flags.on());
             }
@@ -312,7 +312,7 @@ mod tests {
                 .all(|s| e.xattrs.get(*s).is_some_and(Namespace::is_complete))
         );
         assert_eq!(e.flags.iter().filter(|(_, on)| *on).count(), 1);
-        assert_eq!(e.flags.known(), Fields::all_flags());
+        assert_eq!(e.flags.known(), Fields::flags_of(Kind::File));
         assert_eq!(e.project, Some(Identity::Id(0)));
         assert_eq!(e.windows, Some(Permissions::rules(vec![])));
         // Every file has these, so nobody looked at them.

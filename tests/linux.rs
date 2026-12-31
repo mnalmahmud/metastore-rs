@@ -1047,3 +1047,25 @@ fn diff_names_the_part_of_an_access_list_that_changed() {
     let out = String::from_utf8(t.run(1, &["diff"]).stdout).unwrap();
     assert!(out.contains("-perms        user 12345 r--\n"), "{out}");
 }
+
+#[test]
+fn a_filesystem_without_user_attributes_keeps_the_recorded_ones() {
+    let t = Tree::new();
+    t.set("item", "user.a", b"b");
+    t.run(0, &["save"]);
+    // It lists the names of other attributes, but has none of these.
+    let script = r#"mkdir ram && mount -t ramfs ramfs ram && cp item .metadata ram && cd ram &&
+        "$0" save && cat .metadata && "$0" restore --verbose"#;
+    let out = t
+        .command("unshare")
+        .args(["-Um", "--map-current-user", "--keep-caps"])
+        .args(["sh", "-c", script, EXE])
+        .output()
+        .unwrap();
+    if stderr(&out).starts_with("unshare:") || stderr(&out).contains("mount:") {
+        return;
+    }
+    assert!(out.status.success(), "{}", stderr(&out));
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.contains(r#""user.a":"b""#), "{text}");
+}
