@@ -93,20 +93,33 @@ fn unmanaged_privileges(
     obj: &Object,
     e: &Entry,
     policy: &Result<Option<Policy>>,
+    a: &SystemAccounts,
+    ids: Identities,
 ) -> Result<Option<&'static str>> {
     const UNRECORDED: &str = "it would clear privileges that are not saved";
     #[cfg(target_os = "linux")]
-    if e.security.capabilities.is_none()
-        && crate::native::attribute(obj.view()?, crate::security::CAPABILITY)?.is_some()
-    {
-        return Ok(Some(UNRECORDED));
+    if crate::native::attribute(obj.view()?, crate::security::CAPABILITY)?.is_some() {
+        let Some(wanted) = e.security.capabilities else {
+            return Ok(Some(UNRECORDED));
+        };
+        // Clearing them is right if none are saved.
+        if wanted.is_some()
+            && crate::security::plan_capabilities(obj.view()?, wanted, true).is_err()
+        {
+            return Ok(Some(
+                "it would clear caps, and the saved ones cannot be used",
+            ));
+        }
     }
     let _ = e;
+    const UNUSABLE: &str = "it would clear setuid or setgid, and the saved perms cannot be used";
     Ok(match policy {
         _ if obj.meta.mode & 0o6000 == 0 => None,
-        Ok(Some(policy)) if policy.manages_mode() => None,
+        Ok(Some(policy)) if policy.manages_mode() => {
+            policy.plan(obj, a, ids, true).is_err().then_some(UNUSABLE)
+        }
         Ok(_) => Some(UNRECORDED),
-        Err(_) => Some("it would clear setuid or setgid, and the saved perms cannot be used"),
+        Err(_) => Some(UNUSABLE),
     })
 }
 
@@ -134,7 +147,7 @@ pub fn plan(obj: &Object, e: &Entry, a: &SystemAccounts, refused: Option<Identit
     }
     let policy = read_policy(e, a);
     if (uid.is_some() || gid.is_some()) && obj.meta.is_file() {
-        let reason = match unmanaged_privileges(obj, e, &policy) {
+        let reason = match unmanaged_privileges(obj, e, &policy, a, plan.ids) {
             Ok(reason) => reason.map(Into::into),
             Err(err) => Some(format!("cannot inspect privileges: {err}")),
         };

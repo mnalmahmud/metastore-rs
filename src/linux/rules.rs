@@ -305,7 +305,7 @@ pub fn set_special(f: &File, bits: u32) -> Result<()> {
     }
     let dir = f.metadata()?.is_dir();
     let acl = views(f, dir)?;
-    let set = |mode| fs::fchmod(f, fs::Mode::from_raw_mode(mode));
+    let set = |mode| crate::native::change_mode(f, mode);
     if let Some(i) = select(&acl, false) {
         // After a list was written, the client can go on showing the mode from
         // before, however often it is asked. Writing that back would undo the
@@ -313,7 +313,7 @@ pub fn set_special(f: &File, bits: u32) -> Result<()> {
         set(bits)?;
         if let Err(err) = Acl(acl[i].0, acl[i].1.clone()).write(f, dir) {
             // Its owner has to be able to repair it.
-            let owner = set(current & 0o700).map_err(Into::into);
+            let owner = set(current & 0o700);
             return crate::execution::finish(Err(err), owner);
         }
     } else {

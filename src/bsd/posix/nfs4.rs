@@ -157,6 +157,15 @@ pub fn clear(file: &File) -> Result<()> {
     }
     Ok(())
 }
+/// Leave only a mode, and that only for the owner. What a rule denied could be
+/// open as soon as it is gone, so the others wait for the mode that follows.
+pub fn close(file: &File, dir: bool) -> Result<()> {
+    let live = open(file)?.ok_or("NFSv4 ACL unavailable")?;
+    let mut rows = read(&live, dir)?;
+    rows.retain(|row| row.action == Action::Deny || row.principal == Principal::Owner);
+    Acl(rows).write(file, dir)?;
+    clear(file)
+}
 pub fn capture(obj: &Object, _: &SystemAccounts) -> Result<Option<Permissions>> {
     let dir = obj.meta.is_dir();
     let Some(f) = obj.visible()? else {

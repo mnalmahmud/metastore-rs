@@ -178,10 +178,8 @@ impl ClassPolicy {
     }
     fn restricted_plan(&self, obj: &Object, live: u32) -> Result<Vec<Effect>> {
         let mut ops = Vec::new();
-        if let Some(acl) = &self.default
-            && !acl.depends_on_group()
-        {
-            let desired = Some(acl.encode());
+        if obj.meta.is_dir() && !self.default.as_ref().is_some_and(|v| v.depends_on_group()) {
+            let desired = self.default.as_ref().map(|acl| acl.encode());
             if obj.acl(DEFAULT)? != desired {
                 ops.push(Effect::Acl(DEFAULT, desired));
             }
@@ -207,10 +205,13 @@ impl ClassPolicy {
                 ops.push(Effect::Acl(DEFAULT, default));
             }
         }
-        let desired = self.access.mask.map(|_| self.access.encode());
-        let changed = obj.acl(ACCESS)? != desired;
+        let list = self.access.encode();
+        let desired = self.access.mask.map(|_| &list);
+        let changed = obj.acl(ACCESS)?.as_ref() != desired;
         if changed {
-            ops.push(Effect::Acl(ACCESS, desired));
+            // Also when the list goes away: one without a mask becomes the mode in the
+            // same step. Else the old mask would be the rights of the group.
+            ops.push(Effect::Acl(ACCESS, Some(list)));
         }
         let mode = self.access.stat_mode();
         if mode != live & 0o7777 || changed {
@@ -218,10 +219,6 @@ impl ClassPolicy {
         }
         Ok(ops)
     }
-}
-#[cfg(target_os = "freebsd")]
-pub fn encode_acl(classes: &Classes, a: &SystemAccounts) -> Result<Vec<u8>> {
-    Ok(ClassAcl::read(classes, 0, a)?.encode())
 }
 pub fn equivalent(left: &Permissions, right: &Permissions, a: &SystemAccounts) -> Result<bool> {
     Ok(left == right || ClassPolicy::read(left, a)? == ClassPolicy::read(right, a)?)
@@ -330,7 +327,7 @@ impl<'a> Policy<'a> {
         {
             effects.push(self.reinstall(managed, live));
         }
-        if obj.meta.is_file() {
+        if obj.meta.is_file() || obj.meta.is_dir() {
             for (bit, name, key, standing) in [
                 (0o4000, "setuid", "owner", ids.owner),
                 (0o2000, "setgid", "group", ids.group),
@@ -338,8 +335,13 @@ impl<'a> Policy<'a> {
                 let reason = match standing {
                     Standing::Established => continue,
                     Standing::Refused => "was not changed",
+                    // A folder runs nothing, but hands its group to new files.
+                    Standing::Unrecorded if obj.meta.is_dir() => continue,
                     Standing::Unrecorded => "is not saved",
                 };
+                if obj.meta.is_dir() && bit != 0o2000 {
+                    continue;
+                }
                 let mut stripped = false;
                 for bits in effects.iter_mut().filter_map(Effect::special_bits) {
                     stripped |= *bits & bit != 0;
@@ -360,6 +362,19 @@ impl<'a> Policy<'a> {
             if nothing && !reown {
                 effects.clear();
             }
+        }
+        // A list can open a file that is still setuid, and on macOS taking rules
+        // away can open one whose mode is still the old one.
+        let bits = if cfg!(target_os = "macos") {
+            0o7777
+        } else {
+            0o7000
+        };
+        if effects.iter().any(|e| matches!(e, Effect::Rules(_)))
+            && let Some(&mut mode) = effects.iter_mut().find_map(Effect::special_bits)
+            && live & !mode & bits != 0
+        {
+            effects.push(Effect::Narrow(mode));
         }
         Ok(Access { effects, withheld })
     }
@@ -554,6 +569,34 @@ mod tests {
                 }
             }
         }
+        Ok(())
+    }
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_list_that_goes_away_opens_nothing_on_the_way() -> Result<()> {
+        use crate::native::put_attribute;
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("item");
+        let f = std::fs::File::create(&path)?;
+        // A group without rights, below a mask that lets a named user in.
+        let live = ClassAcl {
+            base: 0o600,
+            mask: Some(7),
+            grants: [(Grantee::User(65534), 7)].into(),
+        };
+        if put_attribute(&f, ACCESS, Some(&live.encode())).is_err() {
+            return Ok(());
+        }
+        let root = crate::native::open_directory(dir.path())?;
+        let mode = || Object::inspect(&root, "item".as_ref()).map(|o| o.meta.mode & 0o777);
+        assert_eq!(mode()?, 0o670);
+        let obj = Object::inspect(&root, "item".as_ref())?;
+        let policy = ClassPolicy::read(&Permissions::from_mode(0o600), &Default::default())?;
+        for effect in policy.plan(&obj, 0o670)? {
+            effect.apply(&obj)?;
+            assert_eq!(mode()?, 0o600);
+        }
+        assert_eq!(obj.acl(ACCESS)?, None);
         Ok(())
     }
     fn acl(ids: &[u32]) -> Vec<u8> {

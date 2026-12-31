@@ -141,6 +141,8 @@ fn parent_effects(obj: &Object, e: &Entry, accounts: &SystemAccounts) -> Result<
             match effect {
                 Effect::Acl(crate::permissions::DEFAULT, _) => inherited.push(effect),
                 Effect::Rules(_) => inherited.push(effect),
+                // The owner still has to get in and make folders.
+                Effect::Narrow(mode) => inherited.insert(0, Effect::Narrow(mode | 0o700)),
                 _ => (),
             }
         }

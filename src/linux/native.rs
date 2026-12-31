@@ -380,6 +380,7 @@ pub fn apply(effect: &Effect, f: &File) -> Result<()> {
     use crate::security::{CAPABILITY, Label};
     match effect {
         Effect::Special(bits) => super::rules::set_special(f, *bits),
+        Effect::Narrow(mode) => super::rules::set_special(f, f.metadata()?.mode() & mode & 0o7000),
         Effect::Project(before, after) => crate::project::assign(f, *before, *after),
         Effect::Label(label, _, value) => {
             let mut value = value.clone();

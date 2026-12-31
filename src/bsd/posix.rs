@@ -101,27 +101,18 @@ pub fn acl(file: &File, key: &str) -> Result<Option<Vec<u8>>> {
 }
 pub fn set_acl(f: &File, key: &str, value: Option<&[u8]>) -> Result<()> {
     let ty = kind(key)?;
-    let mode;
-    let raw = match value {
-        Some(v) => v,
-        None if key == DEFAULT => {
-            // SAFETY: fd is borrowed and type is ACL_TYPE_DEFAULT.
-            checked(unsafe { acl_delete_fd_np(f.as_raw_fd(), ty) })?;
-            return Ok(());
+    let Some(raw) = value else {
+        if key != DEFAULT {
+            return Err("a file always has an access list".into());
         }
-        None if nfs4::nontrivial(f)? => return nfs4::clear(f),
-        None => {
-            use std::os::unix::fs::MetadataExt;
-            mode = crate::permissions::encode_acl(
-                &crate::policy::Classes {
-                    base: f.metadata()?.mode() & 0o777,
-                    ..Default::default()
-                },
-                &Default::default(),
-            )?;
-            &mode
-        }
+        // SAFETY: fd is borrowed and type is ACL_TYPE_DEFAULT.
+        checked(unsafe { acl_delete_fd_np(f.as_raw_fd(), ty) })?;
+        return Ok(());
     };
+    // Three entries are a mode, which any file can go back to.
+    if key == ACCESS && raw.len() == 28 && nfs4::nontrivial(f)? {
+        return nfs4::close(f, f.metadata()?.is_dir());
+    }
     crate::permissions::decode_acl(raw, None)?;
     let rows = raw[4..].as_chunks::<8>().0;
     // SAFETY: acl_create_entry can replace the owned pointer. All entry

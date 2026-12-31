@@ -384,6 +384,10 @@ pub fn apply(effect: &Effect, _f: &File) -> Result<()> {
         #[cfg(target_os = "freebsd")]
         Effect::Special(bits) => crate::rules::set_special(_f, *bits),
         #[cfg(target_os = "freebsd")]
+        Effect::Narrow(mode) => crate::rules::set_special(_f, mode & 0o7000 & observe(_f)?.1.mode),
+        #[cfg(target_os = "macos")]
+        Effect::Narrow(mode) => change_mode(_f, mode & 0o7777 & observe(_f)?.1.mode),
+        #[cfg(target_os = "freebsd")]
         Effect::Label(label, before, after) => {
             let after = after.as_deref().ok_or("such a label cannot be removed")?;
             super::mac::apply(_f, *label, before.as_deref(), after)
