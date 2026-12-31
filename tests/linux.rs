@@ -810,6 +810,13 @@ fn flag(t: &Tree, name: &str, key: &str) -> bool {
 }
 
 #[test]
+fn a_flag_that_btrfs_sets_itself_is_not_saved() {
+    let t = Tree::new();
+    t.run(0, &["save"]);
+    let header = t.snapshot().lines().next().unwrap().to_owned();
+    assert!(!header.contains("flags.nocompress"), "{header}");
+}
+#[test]
 fn refused_flag_leaves_the_others_in_place() {
     let t = Tree::new();
     if t.path("item").metadata().unwrap().uid() == 0 || !has_flags_without_projects(&t) {

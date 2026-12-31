@@ -39,9 +39,6 @@ impl Tree {
     }
     pub fn file(&self, name: &str, mode: u32) {
         fs::write(self.path(name), "data").unwrap();
-        // Btrfs may add the nocompress flag when it writes the data to disk.
-        let file = fs::File::open(self.path(name)).unwrap();
-        file.sync_all().unwrap();
         self.chmod(name, mode);
     }
     pub fn chmod(&self, name: &str, mode: u32) {
