@@ -868,18 +868,9 @@ fn windows_accounts_give_nobody_access_here() {
     );
     t.chmod("item", 0o640);
     t.record("", &[&row]);
-    let saved = t.snapshot();
-    // The others have no such list and only take the last part.
-    let lists = cfg!(any(target_os = "linux", target_os = "freebsd"));
-    let (code, message) = if lists {
-        (1, "item: perms: this system has no such")
-    } else {
-        (0, "perms: simplified to")
-    };
-    let text = stderr(&t.run(code, &["restore"]));
-    assert!(text.contains(message), "{text}");
-    assert_eq!(t.mode("item") & 0o027, 0, "{text}");
-    assert_eq!(t.snapshot(), saved);
+    let text = stderr(&t.run(2, &["restore"]));
+    assert!(text.contains("belong in windows_perms"), "{text}");
+    assert_eq!(t.mode("item"), 0o640);
 }
 
 #[test]

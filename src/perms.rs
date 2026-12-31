@@ -512,6 +512,17 @@ impl Perms {
             }
             policy.default = new.classes.map(Box::new);
         }
+        let rules = policy.access.iter().chain(&policy.audit);
+        let rows = rules.flat_map(|rules| &rules.rows);
+        let rows = rows.filter_map(|row| match &row.subject {
+            Subject::User(id) | Subject::Group(id) => Some(id),
+            _ => None,
+        });
+        let lists = policy.classes.iter().chain(policy.default.as_deref());
+        let mut accounts = rows.chain(lists.flat_map(|c| c.grants.iter().map(|g| &g.id)));
+        if accounts.any(|id| matches!(id, Identity::Windows { .. })) {
+            return Err("accounts of Windows belong in windows_perms".into());
+        }
         Ok(policy)
     }
     pub fn read_windows(self) -> Result<Permissions> {
@@ -615,6 +626,24 @@ mod tests {
             "rw-r--r--x",
         ] {
             assert_eq!(mode(text), None, "{text}");
+        }
+    }
+    #[test]
+    fn accounts_of_windows_are_refused_among_those_of_unix() {
+        let id = "S-1-5-21-1-2-3-1001";
+        for row in [
+            json!({"user":id,"allow":"r--"}),
+            json!({"group":id,"allow":["read"]}),
+            json!({"user":id,"log":["read"],"on":["failure"]}),
+        ] {
+            let list = json!([row, "rwxr-x---"]);
+            let perms = |v: &serde_json::Value| Perms::deserialize(v).unwrap();
+            assert!(perms(&list).read_unix(None).is_err(), "{row}");
+            assert!(
+                perms(&json!("rwxr-x---"))
+                    .read_unix(Some(perms(&list)))
+                    .is_err()
+            );
         }
     }
     #[test]

@@ -426,11 +426,12 @@ pub fn merge_intent(
                     Ok(v.clone())
                 }
             };
-            if !equivalent(&native(&a)?, &native(&b)?, accounts)? {
+            let both = native(&a)?;
+            if !equivalent(&both, &native(&b)?, accounts)? {
                 return Err("incompatible access requirements".into());
             }
-            // Keep a source rule set for reporting the chosen projection.
-            if a.access.is_some() { a } else { b }
+            // Not the rules of one side, which can allow more than the other.
+            both
         }
         (Some(a), _) | (_, Some(a)) => a,
         _ => Permissions::default(),
@@ -568,6 +569,19 @@ mod tests {
                     }
                 }
             }
+        }
+        Ok(())
+    }
+    #[test]
+    fn hard_links_never_get_the_rules_of_only_one_line() -> Result<()> {
+        use crate::perms::sample::unix;
+        use serde_json::json;
+        let read = json!([{"who":"everyone","allow":["read","write_perms","set_owner"]}]);
+        let (rules, mode) = (unix(read), unix(json!("r--r--r--")));
+        let accounts = SystemAccounts::default();
+        for (left, right) in [(&rules, &mode), (&mode, &rules)] {
+            let merged = merge_intent(left, right, Kind::File, false, &accounts)?;
+            assert_eq!(merged, mode);
         }
         Ok(())
     }

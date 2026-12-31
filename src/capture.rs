@@ -88,12 +88,13 @@ pub fn capture(
                 }
                 Err(err) => return Err(err),
             };
-            // Keep what cannot be seen now, and only then say so.
-            if let Some(why) = why
-                && history.kind(p) == Some(e.kind)
-            {
-                policy.audit = history.load(p)?.windows.and_then(|v| v.audit);
-                if policy.audit.is_some() {
+            // Keep what cannot be seen now, and only then say so. Rules that are there
+            // but cannot be saved are always worth a word.
+            if let Some(why) = why {
+                if history.kind(p) == Some(e.kind) {
+                    policy.audit = history.load(p)?.windows.and_then(|v| v.audit);
+                }
+                if policy.audit.is_some() || matches!(why, Notice::Rules(..)) {
                     notices.push(why);
                 }
             }

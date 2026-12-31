@@ -5,7 +5,7 @@ use crate::{
     accounts::SystemAccounts,
     effect::Effect,
     entry::Kind,
-    identity::{Identity, Role, resolve},
+    identity::{Class, Identity, Role, resolve},
     native::Object,
     ordered::{Action, Change, Dialect, Entry, replace},
     policy::{Permissions, Rule, Rules, Special, Subject},
@@ -66,8 +66,19 @@ impl Principal {
         }
     }
 }
-fn render(row: &Row) -> Result<Rule> {
-    Dialect::Nfs4.decode(row.principal.subject(), row.action, row.mask, row.flags)
+fn render(row: &Row, a: &SystemAccounts) -> Result<Rule> {
+    let subject = match row.principal {
+        Principal::User(id) => {
+            Class::User.check_observation(id)?;
+            Subject::User(Identity::observed(id, a.user_name_checked(id)?)?)
+        }
+        Principal::NamedGroup(id) => {
+            Class::Group.check_observation(id)?;
+            Subject::Group(Identity::observed(id, a.group_name_checked(id)?)?)
+        }
+        _ => row.principal.subject(),
+    };
+    Dialect::Nfs4.decode(subject, row.action, row.mask, row.flags)
 }
 fn read(native: &Owned, dir: bool) -> Result<Vec<Row>> {
     let mut rows = vec![];
@@ -166,7 +177,7 @@ pub fn close(file: &File, dir: bool) -> Result<()> {
     Acl(rows).write(file, dir)?;
     clear(file)
 }
-pub fn capture(obj: &Object, _: &SystemAccounts) -> Result<Option<Permissions>> {
+pub fn capture(obj: &Object, a: &SystemAccounts) -> Result<Option<Permissions>> {
     let dir = obj.meta.is_dir();
     let Some(f) = obj.visible()? else {
         return Ok(None);
@@ -178,7 +189,10 @@ pub fn capture(obj: &Object, _: &SystemAccounts) -> Result<Option<Permissions>> 
     let (events, access): (Vec<_>, Vec<_>) = rows.into_iter().partition(|row| row.action.event());
     let rules = |rows: Vec<Row>| -> Result<Rules> {
         Ok(Rules {
-            rows: rows.iter().map(render).collect::<Result<_>>()?,
+            rows: rows
+                .iter()
+                .map(|row| render(row, a))
+                .collect::<Result<_>>()?,
             ..Rules::default()
         })
     };

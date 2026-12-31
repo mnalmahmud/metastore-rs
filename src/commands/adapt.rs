@@ -155,7 +155,12 @@ fn translate(
             id: Some(number),
         };
         use crate::policy::Special;
-        let owned = live.map(|l| if group { l.meta.gid } else { l.meta.uid });
+        // The recorded owner comes first, as this run may give the file to them.
+        let recorded = entry
+            .identity(role)
+            .as_ref()
+            .and_then(|id| resolve(a, role, id).ok());
+        let owned = recorded.or(live.map(|l| if group { l.meta.gid } else { l.meta.uid }));
         Ok(Some(match (owned == Some(number), group) {
             (true, false) => Subject::Special(Special::Owner),
             (true, true) => Subject::Special(Special::Group),
@@ -178,26 +183,18 @@ fn translate(
     use crate::{
         foreign,
         identity::Sid,
-        policy::{Controls, Rule, Rules, Special},
-    };
-    let mut unix = match &entry.permissions {
-        Some(unix) if entry.kind.regular() => unix.clone(),
-        _ => return Ok(None),
+        policy::{Controls, Rule, Special},
     };
     let dir = entry.kind == Kind::Dir;
-    unix.audit = None;
-    if let Some(rules) = &unix.access {
-        unix.access = Some(Rules {
-            rows: foreign::bare(&rules.rows),
-            controls: Controls::default(),
-        });
-        unix = crate::translation::project(&unix, entry.kind, permissive)?;
-    }
+    let unix = match &entry.permissions {
+        Some(unix) if entry.kind.regular() => foreign::plain(unix, dir, permissive)?,
+        _ => return Ok(None),
+    };
     let mut folders = vec![];
     for q in p.ancestors().skip(1) {
         let q = crate::relpath::or_top(q);
-        if p != Path::new(".") && entries.contains_key(q) {
-            folders.push(entries.load(q)?);
+        if p != Path::new(".") {
+            folders.extend(entries.folder(q)?);
         }
     }
     let a = &tree.accounts;

@@ -227,7 +227,8 @@ stays, and `save` on Unix says so.
 - Administrators and SYSTEM count as root and keep their access.
 - An ordinary mode only opens a closed file again if it has a rule for `OWNER
   RIGHTS`. All other closed files were closed by somebody else.
-- An account only gets a rule if the recorded folders above let it in.
+- An account only gets a rule if the recorded folders above let it in. A user who
+  may do less than all others is then still denied, as a group can let them in.
 - Nobody can deny a user who is unknown here. If one may do less than a group or
   all others, those get only what that user has.
 - Rules add up on Windows, so with `604` the group would get what all others
@@ -246,8 +247,11 @@ stays, and `save` on Unix says so.
 - A file that is not executable stays so, as Windows lets people run nearly every
   file.
 - Rights that a mode cannot hold, such as changing the owner, are left out.
+- With `w`, people may delete what others have in a folder, unless it is sticky. So
+  they only get it if the rules allow that too, or to delete every file in it.
 - If a rule denies something to an account that is unknown here, all others and
-  the groups lose it too, and so do named users if that account is a group. The
+  the groups lose it too, and so do named users if that account is a group or has
+  no name. The
   owner keeps it, and with `--permissive` everybody does.
 
 ## Not done yet
