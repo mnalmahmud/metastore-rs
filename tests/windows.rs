@@ -60,8 +60,11 @@ fn ignored_folders_are_left_out_whatever_their_case() {
     // The second one starts below the top of the repository.
     for place in [dir.path(), &top] {
         run(place, 0, EXE, &["save"]);
-        let text = std::fs::read_to_string(place.join(".metadata")).unwrap();
+        let snapshot = place.join(".metadata");
+        let text = std::fs::read_to_string(&snapshot).unwrap();
         assert!(text.contains("child/kept"), "{text}");
         assert!(!text.contains("child/ignored"), "{text}");
+        // A repository has only one.
+        std::fs::remove_file(snapshot).unwrap();
     }
 }
