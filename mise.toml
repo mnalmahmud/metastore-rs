@@ -11,7 +11,7 @@ run = "cargo test --locked"
 [tasks.shellcheck]
 description = "Look for mistakes in our shell scripts"
 tools = { shellcheck = "0.12.0" }
-run = "shellcheck install.sh .github/check-version.sh .github/aur/prepare.sh .github/hooks/* tests/native/*.sh tests/data/bin/* examples/hooks/*"
+run = "shellcheck install.sh .github/check-version.sh .github/needed-systems.sh .github/aur/prepare.sh .github/hooks/* tests/native/*.sh tests/data/bin/* examples/hooks/*"
 
 [tasks.arbitre]
 description = "Look for mistakes and security holes in the CI workflows"
