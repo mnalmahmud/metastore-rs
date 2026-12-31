@@ -44,8 +44,8 @@ use windows_sys::{
         Foundation::{
             ERROR_FILE_NOT_FOUND, ERROR_INVALID_FUNCTION, ERROR_INVALID_LEVEL,
             ERROR_INVALID_PARAMETER, ERROR_NO_MORE_FILES, ERROR_NOT_SUPPORTED,
-            ERROR_STOPPED_ON_SYMLINK, NTSTATUS, OBJ_CASE_INSENSITIVE, RtlNtStatusToDosError,
-            UNICODE_STRING,
+            ERROR_SHARING_VIOLATION, ERROR_STOPPED_ON_SYMLINK, NTSTATUS, OBJ_CASE_INSENSITIVE,
+            RtlNtStatusToDosError, UNICODE_STRING,
         },
         Storage::FileSystem::{
             BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ADD_FILE, FILE_ATTRIBUTE_DIRECTORY,
@@ -512,6 +512,8 @@ impl Object {
         for (access, without) in wanted {
             match open(&dir, name, access) {
                 Err(err) if err.kind() == io::ErrorKind::PermissionDenied => continue,
+                // Another program has it for itself, but its rules can still be read.
+                Err(err) if err.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) => continue,
                 file => handle = file?,
             }
             if Evidence::read(&handle)? != evidence {

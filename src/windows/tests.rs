@@ -586,6 +586,42 @@ fn missing_folders_get_their_rules_and_extra_ones_go() -> Result<()> {
     Ok(())
 }
 #[test]
+fn a_folder_that_shows_nothing_does_not_stop_the_others() -> Result<()> {
+    let t = Tree::new()?;
+    t.save()?;
+    let extra = t.path("Sub/extra");
+    fs::create_dir(&extra)?;
+    fs::create_dir(t.path("Sub/last"))?;
+    icacls(&extra, &["/inheritance:r", "/grant:r", "*S-1-5-32-546:R"])?;
+    let prune = crate::Restore {
+        prune: true,
+        ..Default::default()
+    };
+    // Git Bash gives an administrator the right to read everything.
+    if let Err(err) = t.metastore().restore(&[], prune) {
+        assert_eq!(err.kind(), crate::ErrorKind::Incomplete);
+    }
+    assert!(!t.path("Sub/last").exists());
+    Ok(())
+}
+#[test]
+fn a_file_that_a_program_has_for_itself_still_shows_its_rules() -> Result<()> {
+    let t = Tree::new()?;
+    icacls(&t.path("Sub/item"), &["/grant", "*S-1-5-32-546:R"])?;
+    let mut alone = fs::OpenOptions::new();
+    let held = alone.read(true).share_mode(0).open(t.path("Sub/item"))?;
+    t.save()?;
+    drop(held);
+    assert!(t.entry("Sub/item")?["windows_perms"].is_array());
+    assert_eq!(t.diff()?, []);
+    Ok(())
+}
+#[test]
+fn a_backslash_in_the_header_is_no_folder() {
+    let head = br#"{"metastore":1,"paths":["Sub\\item"]}"#;
+    assert!(crate::snapshot::parse(&head[..]).is_err());
+}
+#[test]
 fn one_refused_file_does_not_stop_the_others() -> Result<()> {
     let t = Tree::new()?;
     fs::write(t.path("Sub/other"), b"x")?;

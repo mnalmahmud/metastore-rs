@@ -85,7 +85,12 @@ mod roots {
         d: D,
     ) -> std::result::Result<Vec<PathBuf>, D::Error> {
         let raw = Vec::<RawBytes>::deserialize(d)?;
-        let path = |raw: &RawBytes| Some(os_str(raw.as_bytes()).ok()?.into());
+        // Windows would take a `\` in a name for a folder.
+        let path = |raw: &RawBytes| {
+            let text = os_str(raw.as_bytes()).ok()?;
+            let split = cfg!(windows) && raw.as_bytes().contains(&b'\\');
+            (!split).then(|| text.into())
+        };
         let paths: Option<Vec<PathBuf>> = raw.iter().map(path).collect();
         let wrong = || D::Error::custom("paths needs names that work here");
         let mut paths = paths.filter(|p| !p.is_empty()).ok_or_else(wrong)?;
