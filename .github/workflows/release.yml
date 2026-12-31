@@ -223,6 +223,7 @@ jobs:
         with:
           pattern: metastore-rs-linux-*
           merge-multiple: true
+          path: ${{ runner.temp }} # cargo packages nothing while there are new files here
       - name: Build, test and install the packages for AUR
         run: |
           version=${GITHUB_REF_NAME#v}
@@ -230,7 +231,7 @@ jobs:
           cargo package --locked --no-verify
           mv "target/package/metastore-rs-$version.crate" source
           for arch in x86_64 aarch64; do
-            mv "metastore-rs-linux-$arch.tar.gz" "bin/metastore-rs-$version-linux-$arch.tar.gz"
+            mv "$RUNNER_TEMP/metastore-rs-linux-$arch.tar.gz" "bin/metastore-rs-$version-linux-$arch.tar.gz"
           done
           sh .github/aur/prepare.sh metastore-rs-bin "$version" bin build
           sh .github/aur/prepare.sh metastore-rs "$version" source build
