@@ -784,7 +784,9 @@ fn accounts_of_another_system_replace_the_local_ones() {
         "etc/passwd",
         format!("  # note\n+::::::\nelsewhere:x:{uid}:{gid}::/:\nsecond:x:{uid}:0::/:\n"),
     );
-    write(&t, "etc/group", format!("team:x:{gid}\r\n"));
+    // macOS has such numbers. The second one means that nothing changes.
+    let odd = "nobody:*:-2:\nnogroup:*:-1:\n";
+    write(&t, "etc/group", format!("{odd}team:x:{gid}\r\n"));
     t.run(0, &["save", "--accounts", "etc", "item"]);
     let saved = t.entry("item");
     assert_eq!(saved["owner"], json!(["elsewhere", uid]));
@@ -796,7 +798,7 @@ fn accounts_of_another_system_replace_the_local_ones() {
     let text = String::from_utf8(out).unwrap();
     let owner = format!("-owner        elsewhere\n+owner        {uid}\n");
     assert!(text.contains(&owner), "{text}");
-    for broken in ["elsewhere:x\n", "elsewhere:x:-1:\n", ":x:1:\n"] {
+    for broken in ["elsewhere:x\n", "elsewhere:x:4294967296:\n", ":x:1:\n"] {
         write(&t, "etc/group", broken);
         t.run(1, &["restore", "--accounts", "etc"]);
     }

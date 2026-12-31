@@ -31,10 +31,16 @@ impl Database {
             let mut fields = line.split(|&b| b == b':');
             let name = fields.next().unwrap_or_default();
             let id = fields.nth(1).and_then(|id| str::from_utf8(id).ok());
-            let id = id.and_then(|id| id.parse::<u32>().ok());
+            // macOS writes the last numbers as negative ones.
+            let negative = |id: &str| Some(id.parse::<i32>().ok()?.cast_unsigned());
+            let id = id.and_then(|id| id.parse().ok().or_else(|| negative(id)));
             let (false, Some(id)) = (name.is_empty() || name.contains(&0), id) else {
                 return Err(failed(&format_args!("invalid line {}", n + 1)));
             };
+            // To the kernel, this number means "no change".
+            if id == u32::MAX {
+                continue;
+            }
             names.entry(id).or_insert_with(|| RawBytes::from(name));
             ids.entry(name.to_vec()).or_insert(id);
         }
@@ -156,6 +162,15 @@ impl SystemAccounts {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn numbers_below_zero_are_large_ones() -> io::Result<()> {
+        let file = tempfile::NamedTempFile::new()?;
+        std::fs::write(&file, "nobody:*:-2:\nnogroup:*:-1:\n")?;
+        let known = Database::read(file.path())?;
+        assert_eq!(known.ids[&b"nobody"[..]], u32::MAX - 1);
+        assert_eq!((known.ids.len(), known.names.len()), (1, 1));
+        Ok(())
+    }
     #[test]
     fn shared_miss_is_resolved_once_and_failure_is_not_absence() -> io::Result<()> {
         use std::sync::atomic::{AtomicUsize, Ordering};

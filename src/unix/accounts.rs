@@ -18,7 +18,8 @@ enum Key<'a> {
 fn getent(program: &str, database: &str, key: Key) -> io::Result<Option<(RawBytes, u32)>> {
     use std::{ffi::OsStr, os::unix::ffi::OsStrExt, process::Command};
     let out = match Command::new(program)
-        .args([database, "--"])
+        // Not all of them look for options after the name of the database.
+        .args(["--", database])
         .arg(match key {
             Key::Id(id) => id.to_string().into(),
             Key::Name(name) => OsStr::from_bytes(name).to_owned(),
