@@ -18,7 +18,6 @@ use crate::{
     traversal::Traversal,
     work::Comparison,
 };
-use ignore::gitignore::Gitignore;
 use restore::restore;
 use std::{
     collections::{HashMap, HashSet},
@@ -41,7 +40,7 @@ struct Tree {
     cwd: PathBuf,
     dest: Destination,
     index: Index,
-    exclude: Gitignore,
+    exclude: selection::Patterns,
     accounts: SystemAccounts,
     notes: crate::report::Summary,
     existing_only: bool,
@@ -183,7 +182,7 @@ pub fn run(m: &Metastore, paths: &[PathBuf], task: Task, invalid: &mut bool) -> 
         retained: Default::default(),
         opened: Default::default(),
         index,
-        exclude: selection::patterns(&h.ignore)?,
+        exclude: selection::patterns(&h.ignore),
         accounts,
         notes,
     };

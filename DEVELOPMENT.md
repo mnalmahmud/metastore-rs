@@ -32,6 +32,9 @@ to build and test.
 - `diff` prints the changes that `restore` planned, not a comparison of two texts.
   Files that are not recorded are only mentioned, and never change its exit code.
   If a value cannot be read back, the line only says `unknown`.
+- Ignore files are read by `gix-ignore`. With `core.ignoreCase` on, it differs from
+  Git for brackets with one case only, such as `[A]`, or a range that runs
+  backwards. `[Bb]in/` works as in Git.
 - With `--accounts`, the C library and `getent` are never asked. The access lists
   of macOS hold no names or numbers, so it does not affect them.
 - The Linux program is static, so it only finds accounts in `/etc/passwd` and
@@ -205,7 +208,8 @@ same answers. Wine cannot show this, as it turns the rules into Unix modes.
 - Two recorded names for the same file, such as `a` and `A`, are refused by
   `spelling.rs`. It asks the file system, so names that do not exist yet are not
   compared. Creating the second folder then fails. Hard links in one folder are
-  the same file too, so there it compares the names without case.
+  the same file too, so there it compares the names. Case makes no difference, nor
+  does the way in which Unicode writes a letter such as `é`.
 - `PathBuf::push` adds `\`. For a path in the tree use `relpath::push`.
 
 ### Between Unix and Windows

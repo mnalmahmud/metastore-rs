@@ -189,7 +189,7 @@ pub fn parse(mut input: impl BufRead) -> Result<(Header, Entries)> {
             return Err("empty snapshot".into());
         }
         let header = Header::read(&line)?;
-        let excludes = crate::selection::patterns(&header.ignore)?;
+        let excludes = crate::selection::patterns(&header.ignore);
         let mut entries = Entries::new();
         loop {
             crate::signals::Interrupts::check()?;

@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 use crate::{Result, bytes::Name, entry::Kind, native};
-use ignore::gitignore::{Gitignore, GitignoreBuilder};
+use gix_ignore::glob::{Pattern, pattern::Case, wildmatch::Mode};
 use std::{
     collections::{BTreeMap, HashMap},
     ffi::OsStr,
@@ -8,28 +8,44 @@ use std::{
     io::{ErrorKind, Read},
     path::{Path, PathBuf},
 };
-pub fn patterns(lines: &[Name]) -> Result<Gitignore> {
-    let mut b = GitignoreBuilder::new(".");
-    for line in lines {
-        b.add_line(None, std::str::from_utf8(line.as_bytes())?)?;
+/// The lines of one ignore file, read and matched as Git does.
+pub struct Patterns(Vec<Pattern>);
+impl Patterns {
+    fn new(text: &[u8]) -> Self {
+        let lines = gix_ignore::parse(text, false);
+        Self(lines.map(|(pattern, ..)| pattern).collect())
     }
-    Ok(b.build()?)
+    /// Whether the last pattern for this path ignores it. The path starts at the
+    /// folder of the file and has only `/`, also on Windows.
+    fn matched(&self, path: &Path, directory: bool, case: Case) -> Option<bool> {
+        let path = path.as_os_str().as_encoded_bytes();
+        let name = path.iter().rposition(|&b| b == b'/').map(|at| at + 1);
+        let mode = Mode::NO_MATCH_SLASH_LITERAL;
+        let fits = |p: &&Pattern| {
+            p.matches_repo_relative_path(path.into(), name, Some(directory), case, mode)
+        };
+        let last = self.0.iter().rev().find(fits);
+        last.map(|p| !p.is_negative())
+    }
+}
+/// Those of the snapshot, which mean the same on every system.
+pub fn patterns(lines: &[Name]) -> Patterns {
+    let lines: Vec<_> = lines.iter().map(|line| line.as_bytes()).collect();
+    Patterns::new(&lines.join(&b'\n'))
 }
 // A whitelist only reopens its own component. It cannot make an
 // excluded ancestor reachable from an explicit root or stored record.
-pub fn ignored(rules: &Gitignore, path: &Path, directory: bool) -> bool {
-    !rules.is_empty()
-        && path
-            .ancestors()
-            .take_while(|p| !p.is_empty())
-            .any(|p| rules.matched(p, directory || p != path).is_ignore())
+pub fn ignored(rules: &Patterns, path: &Path, directory: bool) -> bool {
+    let mut above = path.ancestors().take_while(|p| !p.is_empty());
+    let matched = |p| rules.matched(p, directory || p != path, Case::Sensitive);
+    !rules.0.is_empty() && above.any(|p| matched(p) == Some(true))
 }
 /// Ignore rules compiled during one pass. A new cache reads them again.
 #[derive(Default)]
 pub struct Rules {
-    shared: Option<Vec<Gitignore>>,
+    shared: Option<Vec<Patterns>>,
     top: Option<File>,
-    own: HashMap<PathBuf, Option<Gitignore>>,
+    own: HashMap<PathBuf, Option<Patterns>>,
 }
 #[derive(PartialEq, Eq, Debug, Default, Clone)]
 pub enum Discovery {
@@ -54,6 +70,7 @@ pub struct Index {
     admin: PathBuf,
     global: Option<PathBuf>,
     file_mode: bool,
+    ignore_case: bool,
 }
 #[derive(PartialEq, Eq, Debug)]
 struct Entry {
@@ -126,9 +143,12 @@ impl Index {
                 .config_snapshot()
                 .try_boolean("core.fileMode")?
                 .unwrap_or(true),
+            ignore_case: repo
+                .config_snapshot()
+                .try_boolean("core.ignoreCase")?
+                .unwrap_or(false),
             root: top.clone(),
             prefix: prefix.into(),
-
             global: repo
                 .config_snapshot()
                 .trusted_path("core.excludesFile")?
@@ -282,7 +302,7 @@ impl Index {
             let exclude = self.common.join("info/exclude");
             let mut shared = vec![];
             for source in self.global.iter().chain([&exclude]) {
-                shared.extend(shared_rules(&self.root, source)?);
+                shared.extend(shared_rules(source)?);
             }
             cache.shared = Some(shared);
         }
@@ -293,23 +313,26 @@ impl Index {
         let mut parent = PathBuf::new();
         let path = self.prefix.join(p);
         let mut parents = vec![];
+        let case = if self.ignore_case {
+            Case::Fold
+        } else {
+            Case::Sensitive
+        };
         for component in path.components() {
             if !cache.own.contains_key(&parent) {
                 let rules = own_rules(top, &self.root, &parent)?;
                 cache.own.insert(parent.clone(), rules);
             }
             parents.push(parent.clone());
-            parent.push(component);
+            crate::relpath::push(&mut parent, component.as_os_str());
             // Git does not descend into an ignored parent to read negations.
-            let own = parents.iter().rev().filter_map(|q| cache.own[q].as_ref());
-            for matcher in own.chain(cache.shared.iter().flatten().rev()) {
-                let matched = matcher.matched(self.root.join(&parent), true);
-                if matched.is_ignore() {
-                    return Ok(true);
-                }
-                if matched.is_whitelist() {
-                    break;
-                }
+            let own = parents.iter().rev();
+            let own =
+                own.filter_map(|q| Some((parent.strip_prefix(q).ok()?, cache.own[q].as_ref()?)));
+            let shared = cache.shared.iter().flatten().rev();
+            let mut rules = own.chain(shared.map(|rules| (&*parent, rules)));
+            if rules.find_map(|(p, rules)| rules.matched(p, true, case)) == Some(true) {
+                return Ok(true);
             }
             let git = Path::new(".git");
             if native::parent(top, &parent.join(git))
@@ -386,22 +409,18 @@ impl Index {
 }
 
 /// Git follows links to its own exclude files, but not to `.gitignore`.
-fn shared_rules(root: &Path, source: &Path) -> Result<Option<Gitignore>> {
+fn shared_rules(source: &Path) -> Result<Option<Patterns>> {
     match source.metadata() {
         Ok(m) if !m.is_file() => return Ok(None),
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.into()),
         _ => (),
     }
-    let mut b = GitignoreBuilder::new(root);
-    if let Some(err) = b.add(source) {
-        return Err(err.into());
-    }
-    Ok(Some(b.build()?))
+    Ok(Some(Patterns::new(&std::fs::read(source)?)))
 }
 /// The rules of one folder, read through handles, as somebody can put a link or a
 /// pipe in place of a folder or a file at any time.
-fn own_rules(top: &File, root: &Path, folder: &Path) -> Result<Option<Gitignore>> {
+fn own_rules(top: &File, root: &Path, folder: &Path) -> Result<Option<Patterns>> {
     let name = Path::new(".gitignore");
     let look = |dir: File| Ok((native::evidence_at(&dir, name)?.kind, dir));
     let dir = match native::parent(top, &folder.join(name)).and_then(look) {
@@ -413,13 +432,8 @@ fn own_rules(top: &File, root: &Path, folder: &Path) -> Result<Option<Gitignore>
     let Some(mut file) = native::open_regular(&dir, name, false)? else {
         return Ok(None);
     };
-    let mut text = String::new();
-    let source = root.join(folder).join(name);
-    let failed = |err: &dyn std::fmt::Display| format!("{}: {err}", source.display());
-    file.read_to_string(&mut text).map_err(|e| failed(&e))?;
-    let mut b = GitignoreBuilder::new(root.join(folder));
-    for line in text.strip_prefix('\u{feff}').unwrap_or(&text).lines() {
-        b.add_line(Some(source.clone()), line)?;
-    }
-    Ok(Some(b.build()?))
+    let mut text = vec![];
+    file.read_to_end(&mut text)
+        .map_err(|e| format!("{}: {e}", root.join(folder).join(name).display()))?;
+    Ok(Some(Patterns::new(&text)))
 }

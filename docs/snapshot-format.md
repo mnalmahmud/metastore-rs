@@ -36,7 +36,7 @@ gives an unchanged file. `null` is never used.
 | `xattrs.trusted`, `xattrs.system`, `xattrs.com.apple` | not for Git, if a file has one | there must be none |
 | `xattrs.security.selinux` and the other labels | not for Git, if a file has one | leave it alone, or remove it where a file can do without |
 | `project` | not for Git, if a file has one | it must be 0 |
-| `flags.immutable` and the other flags | not for Git, those that the filesystem has. Never `flags.archive` on Windows | it must be clear |
+| `flags.immutable` and the other flags | not for Git, those that the filesystem has. Never `flags.nocompress`, nor `flags.archive` on Windows, as the system sets them itself | it must be clear |
 | `log` | not for Git, if a file has such rules | leave it alone |
 | `time`, `windows_owner` | never | leave it alone |
 

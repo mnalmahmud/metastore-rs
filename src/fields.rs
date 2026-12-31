@@ -130,6 +130,8 @@ impl Fields {
         ]));
         // Windows sets it at each write.
         out.set(Self::ARCHIVE, !cfg!(windows));
+        // Btrfs sets it when a file does not get smaller.
+        out.set(Self::NOCOMPRESS, false);
         out
     }
     /// What the first save lists because of this file: flags that it can have,

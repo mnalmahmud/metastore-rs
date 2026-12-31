@@ -48,3 +48,23 @@ fn a_commit_runs_the_installed_hook() {
     assert_eq!(files, ".metadata\nitem\n");
     run(dir, 0, EXE, &["diff"]);
 }
+#[test]
+fn ignored_folders_are_left_out_whatever_their_case() {
+    let dir = tempfile::tempdir().unwrap();
+    let top = dir.path().join("top");
+    for name in ["kept", "ignored"] {
+        std::fs::create_dir_all(top.join("child").join(name)).unwrap();
+    }
+    std::fs::write(top.join(".gitignore"), "/Child/Ignored/\n").unwrap();
+    run(dir.path(), 0, "git", &["init", "-q"]);
+    // The second one starts below the top of the repository.
+    for place in [dir.path(), &top] {
+        run(place, 0, EXE, &["save"]);
+        let snapshot = place.join(".metadata");
+        let text = std::fs::read_to_string(&snapshot).unwrap();
+        assert!(text.contains("child/kept"), "{text}");
+        assert!(!text.contains("child/ignored"), "{text}");
+        // A repository has only one.
+        std::fs::remove_file(snapshot).unwrap();
+    }
+}
