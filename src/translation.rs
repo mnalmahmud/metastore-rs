@@ -593,6 +593,9 @@ fn inherited_default(
         // POSIX creation modes can remove every inherited grant. They
         // cannot guarantee an ordered allow for a mode-000 request.
         if !rule.deny {
+            if denied == 0 {
+                continue;
+            }
             if permissive {
                 return Err("creation mode cannot guarantee inherited allow".into());
             }

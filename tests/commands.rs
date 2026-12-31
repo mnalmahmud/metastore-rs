@@ -938,7 +938,7 @@ fn nothing_is_said_twice_or_left_empty() {
         ),
         (
             "",
-            r#""perms":[{"who":"everyone","log":["read"],"on":[]},"rw-------"]"#,
+            r#""perms":[{"who":"everyone","log":["read"],"on":["failure","failure"]},"rw-------"]"#,
         ),
         (
             "",

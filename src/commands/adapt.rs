@@ -135,9 +135,7 @@ fn translate(
         };
         let role = if group { Role::Group } else { Role::Owner };
         let named = |name| Identity::Named { name, id: None };
-        let own = foreign::made(sid)
-            .then(|| foreign::short(name))
-            .transpose()?;
+        let own = foreign::made(sid).then(|| foreign::short(name)).flatten();
         let mut found = None;
         for name in a.aliases.on_unix(group, name).cloned().chain(own) {
             match resolve(a, role, &named(name.clone())) {

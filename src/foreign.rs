@@ -17,11 +17,11 @@ pub fn made(sid: &Sid) -> bool {
         .iter()
         .any(|start| sid.as_str().starts_with(start))
 }
-/// `CORP\alice` without the part in front.
+/// `CORP\alice` without the part in front, if there is more.
 #[cfg(any(unix, test))]
-pub fn short(name: &Name) -> Result<Name> {
-    let parts = name.as_bytes().rsplit(|&b| b == b'\\').next();
-    Ok(crate::bytes::RawBytes::from(parts.unwrap_or_default()).try_into()?)
+pub fn short(name: &Name) -> Option<Name> {
+    let last = name.as_bytes().rsplit(|&b| b == b'\\').next()?;
+    crate::bytes::RawBytes::from(last).try_into().ok()
 }
 
 /// What `rwx` stands for.
@@ -790,7 +790,8 @@ mod tests {
     #[test]
     fn the_company_is_no_part_of_a_name_on_unix() -> Result<()> {
         let name = |text: &str| Name::try_from(crate::bytes::RawBytes::from(text));
-        assert_eq!(short(&name("CORP\\Smith")?)?, name("Smith")?);
+        assert_eq!(short(&name("CORP\\Smith")?), Some(name("Smith")?));
+        assert_eq!(short(&name("CORP\\")?), None);
         Ok(())
     }
 }

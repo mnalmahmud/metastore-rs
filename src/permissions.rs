@@ -403,8 +403,9 @@ pub fn access_only(policy: &Permissions) -> Option<Permissions> {
     })
 }
 
+/// Keep the recorded audit rules unless others were seen.
 fn with_audit(mut access: Permissions, source: &Permissions) -> Permissions {
-    if source.audit.is_some() {
+    if access.audit.is_none() {
         access.audit.clone_from(&source.audit);
     }
     access
@@ -536,7 +537,8 @@ fn reconcile_for(
             return Err(Incomparable.into());
         }
         if equivalent(&access, observed, accounts)? {
-            return Ok(original.clone());
+            let audit = observed.audit.clone();
+            return Ok(with_audit(Permissions { audit, ..access }, original));
         }
     }
     Ok(with_audit(observed.clone(), original))
@@ -570,6 +572,21 @@ mod tests {
                 }
             }
         }
+        Ok(())
+    }
+    #[test]
+    #[cfg(unix)]
+    fn edited_audit_rules_are_saved_beside_a_mode() -> Result<()> {
+        use crate::perms::sample::unix;
+        use serde_json::json;
+        let log =
+            |who: &str| unix(json!([{"who":who,"log":["read"],"on":["failure"]}, "rw-r--r--"]));
+        let (old, new) = (log("everyone"), log("owner"));
+        let accounts = SystemAccounts::default();
+        assert_eq!(reconcile(&old, &new, Kind::File, &accounts)?, new);
+        // None at all can also mean that they cannot be seen.
+        let plain = unix(json!("rw-r--r--"));
+        assert_eq!(reconcile(&old, &plain, Kind::File, &accounts)?, old);
         Ok(())
     }
     #[test]

@@ -205,7 +205,8 @@ impl Row {
             (None, None, None, Some(ops)) => (Action::Alarm, ops),
             _ => return Err("each entry needs one of allow, deny, log and alarm".into()),
         };
-        if self.on.is_some_and(|on| !on.is_empty()) != action.event() {
+        // A rule for neither does nothing, but Windows has such rules.
+        if self.on.is_some() != action.event() {
             return Err("only log and alarm need \"on\", with success or failure".into());
         }
         let mut target = Inherit::FILE;
@@ -626,6 +627,20 @@ mod tests {
             "rw-r--r--x",
         ] {
             assert_eq!(mode(text), None, "{text}");
+        }
+    }
+    #[test]
+    fn a_rule_that_logs_nothing_is_read_again() {
+        for (row, valid) in [
+            (json!({"who":"everyone","log":["read"],"on":[]}), true),
+            (json!({"who":"everyone","log":["read"]}), false),
+            (json!({"who":"everyone","allow":["read"],"on":[]}), false),
+        ] {
+            let list = Perms::deserialize(json!([row])).unwrap().read_unix(None);
+            assert_eq!(list.is_ok(), valid, "{row}");
+            if let Ok(list) = list {
+                assert_eq!(json!(Perms::unix(&list)), json!([row]));
+            }
         }
     }
     #[test]
