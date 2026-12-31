@@ -147,7 +147,8 @@ impl Object {
         let mut closed = false;
         let file = if meta.is_file() || meta.is_dir() {
             match open(&dir, name, READ) {
-                Err(rustix::io::Errno::ACCESS) => {
+                // macOS says the second one for folders such as Documents.
+                Err(Errno::ACCESS | Errno::PERM) => {
                     closed = true;
                     LOOK.map(|flags| open(&dir, name, flags)).transpose()?
                 }
@@ -370,11 +371,11 @@ pub fn capture(
     _: &SystemAccounts,
     _fields: Fields,
     _e: &mut Entry,
-    _: &mut Vec<Notice>,
+    _notices: &mut Vec<Notice>,
 ) -> Result<()> {
     #[cfg(target_os = "freebsd")]
     {
-        _e.security.labels = super::mac::capture(_f, _fields)?;
+        super::mac::capture(_f, _fields, _e, _notices)?;
     }
     Ok(())
 }

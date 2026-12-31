@@ -443,6 +443,11 @@ pub fn capture(
                 notices.push(Notice::Capabilities("native access was denied"));
                 None
             }
+            // Their root user has no number in this user namespace.
+            Err(rustix::io::Errno::OVERFLOW) => {
+                notices.push(Notice::Capabilities("they are for another user namespace"));
+                None
+            }
             Err(err) => return Err(err.into()),
         };
         e.security.capabilities = found;

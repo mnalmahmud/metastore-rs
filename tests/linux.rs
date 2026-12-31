@@ -5,7 +5,7 @@ use common::*;
 use std::{
     fs,
     os::unix::fs::{MetadataExt, PermissionsExt},
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::Command,
 };
 
@@ -545,10 +545,11 @@ fn hangup_is_handled_unless_ignored_at_startup() {
             .spawn()
             .unwrap();
         let status = PathBuf::from(format!("/proc/{}/", child.id()));
-        // Wait until the command has replaced the shell and set its handlers.
+        // Wait until the command has replaced the shell and set its handlers. The
+        // folder that Cargo builds in can be a link.
+        let program = fs::canonicalize(env!("CARGO_BIN_EXE_metastore")).unwrap();
         let ready = || {
-            fs::read_link(status.join("exe"))
-                .is_ok_and(|p| p == Path::new(env!("CARGO_BIN_EXE_metastore")))
+            fs::read_link(status.join("exe")).is_ok_and(|p| p == program)
                 && fs::read_dir(status.join("fd")).is_ok_and(|mut fds| {
                     fds.any(|fd| {
                         fs::read_link(fd.unwrap().path())
@@ -912,10 +913,11 @@ fn renamed_project_never_blocks_save_and_fallback_is_reported_once() {
     }
     if !std::path::Path::new("/etc/projid").exists() {
         assert_eq!(text.lines().count(), 1, "{text}");
-        assert!(text.contains("no project old on this system"), "{text}");
+        assert!(text.contains("project: no old on this system"), "{text}");
         assert_eq!(t.entry("item")["project"][0], "old");
     }
 
+    t.file("fresh", 0o600);
     fs::create_dir(t.path(".etc")).unwrap();
     fs::write(t.path(".etc/projid"), "new:0\n").unwrap();
     // The loader and the account service need their own files.
@@ -925,7 +927,7 @@ fn renamed_project_never_blocks_save_and_fallback_is_reported_once() {
     let out = t
         .command("unshare")
         .args(["--user", "--map-root-user", "--mount", "sh", "-ec"])
-        .arg(r#"mount --bind .etc /etc; "$0" save item"#)
+        .arg(r#"mount --bind .etc /etc; "$0" save item fresh"#)
         .arg(env!("CARGO_BIN_EXE_metastore"))
         .output()
         .unwrap();
@@ -933,7 +935,10 @@ fn renamed_project_never_blocks_save_and_fallback_is_reported_once() {
         return;
     }
     assert!(out.status.success(), "{}", stderr(&out));
-    assert_eq!(t.entry("item")["project"][0], "new");
+    // Without projects on this filesystem, what was saved stays.
+    let projects = t.entry("fresh").get("project").is_some();
+    let name = if projects { "new" } else { "old" };
+    assert_eq!(t.entry("item")["project"][0], name);
 }
 
 #[test]

@@ -136,7 +136,7 @@ impl Line {
         for (label, value) in e.security.labels {
             xattrs.extend(value.map(|value| (label.key().into(), value)));
         }
-        let zero = |id: &Identity| fields.contains(Fields::PROJECT) && id.number() == Some(0);
+        let zero = |id: &Identity| fields.contains(Fields::PROJECT) && *id == Identity::Id(0);
         let windows = e.windows.filter(|_| !bare);
         let default = e.permissions.as_ref().and_then(|v| v.default.as_deref());
         Self {
@@ -260,6 +260,16 @@ mod tests {
     /// All but `flags` and `windows_perms`, which no header has.
     fn all() -> Fields {
         Fields::ALL.without(Fields::new(&[Fields::FLAGS, Fields::WINDOWS_PERMS]))
+    }
+    #[test]
+    fn a_name_for_project_0_is_kept() -> Result<()> {
+        let fields = Fields::PROJECT;
+        for (project, kept) in [(json!(["build", 0]), true), (json!(0), false)] {
+            let e = read(fields, &json!({"project":project}))?;
+            let line = json!(Line::new(e, fields));
+            assert_eq!(line.get("project").is_some(), kept, "{line}");
+        }
+        Ok(())
     }
     #[test]
     fn lines_come_back_as_they_were() -> Result<()> {
