@@ -115,9 +115,16 @@ pub fn names(set: u32) -> String {
 /// Write all flags at once. If that is refused, write them one by one so
 /// that a flag needing root does not hold back the others.
 pub fn set(f: &File, before: u32, after: u32) -> Result<()> {
+    unchanged(f, before)?;
+    write(f, before, after)
+}
+fn unchanged(f: &File, before: u32) -> Result<()> {
     if bits::read(f)? != Some(before) {
         return Err("file flags changed".into());
     }
+    Ok(())
+}
+fn write(f: &File, before: u32, after: u32) -> Result<()> {
     // `casefold` needs an empty folder.
     let full = |err: &io::Error| err.kind() == io::ErrorKind::DirectoryNotEmpty;
     let mut now = after;
@@ -263,11 +270,14 @@ pub fn with_access<T>(
         *end &= !retained;
     }
     order_writes(&mut ops);
+    // Somebody may have taken the protection away on purpose just now. Once it is
+    // this run that does so, it is always put back.
+    unchanged(file, before)?;
     let mut restore = Restore {
         file: file.try_clone()?,
         retained,
     };
-    let result = set(file, before, before & !retained).and_then(|()| execute(ops));
+    let result = write(file, before, before & !retained).and_then(|()| execute(ops));
     crate::execution::finish(result, restore.finish())
 }
 

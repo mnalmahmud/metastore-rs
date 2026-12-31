@@ -88,6 +88,17 @@ EOF
 else
     check_label security.SMACK64 first second
     check_special security.SMACK64 first second
+    # Without the label in the snapshot, it has to go again, also from these.
+    printf '%s\n' '{"metastore":1,"fields":["xattrs.security.SMACK64EXEC"]}' >.metadata
+    metastore save link pipe device
+    setfattr -h -n security.SMACK64EXEC -v late link pipe device
+    if metastore diff; then exit 1; else test "$?" = 1; fi
+    metastore restore
+    metastore diff
+    for name in link pipe device; do
+        if getfattr -h -n security.SMACK64EXEC "$name"; then exit 1; fi
+    done
+    echo 'removed special labels PASS'
     check_label security.SMACK64EXEC exec1 exec2
     check_label security.SMACK64MMAP map1 map2
     mkdir parent

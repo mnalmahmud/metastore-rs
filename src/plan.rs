@@ -169,6 +169,10 @@ pub fn plan(obj: &Object, e: &Entry, a: &SystemAccounts, refused: Option<Identit
             plan.problems.extend(access.withheld);
         }
         Ok(None) => (),
+        Err(err) if crate::report::denied(err.as_ref()) => {
+            plan.problems.push(Problem::unread(Component::Perms));
+        }
+        // Also if this system cannot hold them, as the file may be too open now.
         Err(err) => {
             plan.refuse(Component::Perms, err);
         }

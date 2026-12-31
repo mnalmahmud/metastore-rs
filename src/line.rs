@@ -176,7 +176,7 @@ impl Line {
             }
         }
         for label in Label::ALL {
-            if known(label.field()) && label.fits(e.kind) && label.optional() && e.kind.regular() {
+            if known(label.field()) && label.fits(e.kind) && label.optional() {
                 e.security.labels.entry(label).or_insert(None);
             }
         }
@@ -305,7 +305,10 @@ mod tests {
         let e = read(Fields::usual(true), &json!({}))?;
         assert!(e.xattrs.get(Space::Trusted).is_none() && e.project.is_none());
         let link = read(all(), &json!({"type":"link"}))?;
-        let empty = Entry::empty(link.path.clone(), Kind::Symlink);
+        // Smack labels are all that a link can have and lack.
+        let mut empty = Entry::empty(link.path.clone(), Kind::Symlink);
+        let labels = [Label::SmackExec, Label::SmackMmap];
+        empty.security.labels = labels.map(|label| (label, None)).into();
         assert_eq!(link, empty);
         Ok(())
     }

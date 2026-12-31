@@ -55,7 +55,7 @@ file and the group of a setgid file are part of `perms`, and so are `default` an
 | `windows_owner` | `["CORP\\alice","S-1-5-21-1-2-3-1001"]` |
 | `flags` | Those that are set, such as `["immutable","nodump"]` |
 | `xattrs` | All attributes and labels under the names that the system gives them, such as `user.note` or `security.selinux` |
-| `caps` | `permitted`, `inheritable`, `effective`, and `root` for another user namespace. `{}` is an empty set, which is not the same as none |
+| `caps` | `permitted`, `inheritable`, `effective`, and `root` for another user namespace, which is never 0. `{}` is an empty set, which is not the same as none |
 | `time` | When the contents last changed, such as `"2026-12-30T09:15:00.25Z"` |
 | `unknown` | What `save` could not read or an old line did not say, by its name in `fields`, or `flags` or `windows_perms`. It is left alone |
 
