@@ -21,7 +21,7 @@ pub struct Spellings<'a> {
     // Only restore may briefly open a directory its owner cannot read.
     temporary: bool,
     first: HashMap<Key<'a>, &'a Path>,
-    literal: HashMap<&'a Path, HashSet<OsString>>,
+    literal: HashMap<&'a Path, Option<HashSet<OsString>>>,
     previous: Option<&'a Path>,
     folder: Folder,
 }
@@ -34,21 +34,27 @@ impl<'a> Spellings<'a> {
         }
     }
     // Two lookups of the same inode can represent different hard links.
-    // Only enumerate the parent when we actually need to distinguish them.
-    fn names(&mut self, root: &File, parent: &'a Path) -> Result<&HashSet<OsString>> {
+    // Only enumerate the parent when we actually need to distinguish them. Without
+    // permission to do so there is nothing, and each name counts as it is written.
+    fn names(&mut self, root: &File, parent: &'a Path) -> Result<Option<&HashSet<OsString>>> {
         if let std::collections::hash_map::Entry::Vacant(slot) = self.literal.entry(parent) {
             let mut obj = Object::inspect(root, crate::relpath::or_top(parent))?;
             if self.temporary {
-                obj.prepare()?;
+                let _ = obj.prepare();
             }
             let mut names = HashSet::new();
-            crate::native::list(obj.access()?, |name, _| {
-                names.insert(crate::native::listed(name).to_owned());
-                Ok(true)
-            })?;
-            slot.insert(names);
+            let listed = obj.access().and_then(|dir| {
+                crate::native::list(dir, |name, _| {
+                    names.insert(crate::native::listed(name).to_owned());
+                    Ok(true)
+                })
+            });
+            slot.insert(match listed {
+                Err(err) if crate::report::denied(err.as_ref()) => None,
+                listed => listed.map(|()| Some(names))?,
+            });
         }
-        Ok(&self.literal[parent])
+        Ok(self.literal[parent].as_ref())
     }
 
     // Snapshots can omit parent records. Check each prefix once that is not `seen`
@@ -88,8 +94,9 @@ impl<'a> Spellings<'a> {
             if other == p {
                 return Ok(());
             }
-            let names = self.names(root, parent)?;
-            if !names.contains(name) || !names.contains(other.file_name().unwrap()) {
+            if let Some(names) = self.names(root, parent)?
+                && (!names.contains(name) || !names.contains(other.file_name().unwrap()))
+            {
                 return Err(
                     format!("{} and {}: spelling collision", display(other), display(p)).into(),
                 );
@@ -110,7 +117,8 @@ impl<'a> Spellings<'a> {
         if stored != path {
             let name = stored.file_name().unwrap();
             // A literal sibling already accounts for this stored spelling.
-            if !self.names(root, stored.parent().unwrap())?.contains(name) {
+            let names = self.names(root, stored.parent().unwrap())?;
+            if names.is_some_and(|names| !names.contains(name)) {
                 path.pop();
                 crate::relpath::push(path, name);
                 if Object::inspect(root, path)?.evidence != obj.evidence {

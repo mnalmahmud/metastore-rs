@@ -191,6 +191,10 @@ impl<'a> Run<'a> {
                 && !obj.searchable()
                 && let Ok(opened) = crate::protected::grant(&obj, ENTER)
             {
+                self.tree
+                    .opened
+                    .borrow_mut()
+                    .insert(p.into(), obj.meta.mode);
                 self.opened.push((p, opened));
             }
         }

@@ -51,6 +51,8 @@ struct Tree {
     mounts: std::cell::RefCell<HashSet<PathBuf>>,
     conflicted: bool,
     temporary: bool,
+    /// The modes of folders that are only open for this run.
+    opened: std::cell::RefCell<HashMap<PathBuf, u32>>,
     retained: std::cell::RefCell<HashMap<PathBuf, Evidence>>,
     ignore_rules: std::cell::RefCell<selection::Rules>,
     ignore_decisions: std::cell::RefCell<Vec<(PathBuf, bool)>>,
@@ -178,6 +180,7 @@ pub fn run(m: &Metastore, paths: &[PathBuf], task: Task, invalid: &mut bool) -> 
         ignore_rules: Default::default(),
         ignore_decisions: Default::default(),
         retained: Default::default(),
+        opened: Default::default(),
         index,
         exclude: selection::patterns(&h.ignore)?,
         accounts,

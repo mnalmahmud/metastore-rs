@@ -2106,3 +2106,61 @@ fn overlapping_group_upper_bound_round_trips() {
     let saved = t.entry("item");
     assert_eq!(saved["perms"], source);
 }
+
+#[test]
+fn a_folder_opened_for_this_run_keeps_its_closed_mode() {
+    let t = Tree::new();
+    fs::create_dir(t.path("d")).unwrap();
+    // Nobody here is this group, so the rules leave the mode as it is.
+    let rules = r#"[{"group":["BUILTIN\\Administrators","S-1-5-32-544"],"allow":["all"]}]"#;
+    let line = format!(r#"{{"path":"d","type":"dir","windows_perms":{rules}}}"#);
+    t.record(r#","fields":["perms"]"#, &[&line]);
+    t.chmod("d", 0);
+    t.run(0, &["restore"]);
+    let mode = t.mode("d");
+    t.chmod("d", 0o700);
+    assert_eq!(mode, 0);
+}
+#[test]
+fn hard_links_in_a_folder_that_cannot_be_listed() {
+    let t = Tree::new();
+    fs::create_dir(t.path("d")).unwrap();
+    t.file("d/one", 0o644);
+    fs::hard_link(t.path("d/one"), t.path("d/two")).unwrap();
+    let header = "{\"metastore\":1,\"fields\":[\"perms\"]}\n";
+    write(&t, ".metadata", header);
+    t.run(0, &["save"]);
+    for (args, code) in [(["diff"], 1), (["save"], 0)] {
+        t.chmod("d", 0o111);
+        let out = t.command(EXE).args(args).output().unwrap();
+        t.chmod("d", 0o755);
+        assert_eq!(out.status.code(), Some(code), "{args:?} {}", stderr(&out));
+        assert!(!stderr(&out).contains("error"), "{}", stderr(&out));
+    }
+    assert_eq!(paths(&t), [".", "d", "d/one", "d/two", "item"]);
+}
+#[test]
+fn prune_goes_on_past_a_folder_that_cannot_be_opened() {
+    let t = Tree::new();
+    t.run(0, &["save"]);
+    fs::create_dir(t.path("a")).unwrap();
+    fs::create_dir(t.path("b")).unwrap();
+    // `restore` does not touch a setuid folder to look into it.
+    t.chmod("a", 0o4000);
+    let refused = fs::read_dir(t.path("a")).is_err();
+    let out = t
+        .command(EXE)
+        .args(["restore", "--prune"])
+        .output()
+        .unwrap();
+    if refused {
+        t.chmod("a", 0o700);
+        assert!(
+            stderr(&out).contains("a: permission denied"),
+            "{}",
+            stderr(&out)
+        );
+        assert_eq!(out.status.code(), Some(1));
+    }
+    assert!(!t.path("b").exists());
+}

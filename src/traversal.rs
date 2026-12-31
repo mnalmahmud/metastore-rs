@@ -55,7 +55,8 @@ impl Traversal {
                     }
                     let start = stack.last().map_or_default(|f| f.children.end);
                     if self.temporary {
-                        obj.prepare()?;
+                        // What stays closed is reported below.
+                        let _ = obj.prepare();
                     }
                     let children = match obj.access() {
                         Ok(dir) => {

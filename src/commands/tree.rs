@@ -494,7 +494,12 @@ pub(super) fn reconcile(
         {
             let dir = old.directory(p);
             if !tree.skip(p, dir) && tree.index.selected(p, dir) {
-                if dir && !tree.eligible_directory(p)? {
+                let eligible = match tree.eligible_directory(p) {
+                    // Nobody can see what it holds, so what was saved stays.
+                    Err(err) if crate::report::denied(err.as_ref()) => true,
+                    result => result?,
+                };
+                if dir && !eligible {
                     return Err(
                         format!("{}: uncertain selection in retained subtree", display(p)).into(),
                     );

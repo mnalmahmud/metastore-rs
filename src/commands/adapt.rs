@@ -101,7 +101,11 @@ pub(super) fn converted(
     permissive: bool,
 ) -> Result<Option<(Permissions, bool)>> {
     let live = match Object::inspect(&tree.root, p) {
-        Ok(live) => Some(live),
+        Ok(mut live) => {
+            let before = tree.opened.borrow().get(p).copied();
+            live.meta.mode = before.unwrap_or(live.meta.mode);
+            Some(live)
+        }
         Err(err) if err.kind() == io::ErrorKind::NotFound => None,
         Err(err) => return Err(err.into()),
     };
