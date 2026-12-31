@@ -9,7 +9,7 @@ use crate::{
     effect::Effect,
     entry::{Entry, Kind},
     execution::Execution,
-    identity::Identity,
+    identity::{Identity, Role},
     path_index::Paths,
     plan::{Plan, plan, read_policy},
     relpath::parent_of,
@@ -359,13 +359,9 @@ impl<'a> Run<'a> {
                     )
                 }
             }
-            let mut entry = self.load(p)?;
-            let mut changed = local_intent(&mut entry, p, self.verbose)
-                || entry.sides().1.is_some()
-                || entry
-                    .permissions
-                    .as_ref()
-                    .is_some_and(|v| v.ordered() || !entry.kind.lists() && v.mask().is_some());
+            let recorded = self.load(p)?;
+            let mut entry = recorded.clone();
+            local_intent(&mut entry, p, self.verbose);
             let translated = project_permissions(
                 self.tree,
                 entries,
@@ -383,7 +379,6 @@ impl<'a> Run<'a> {
                             .problem(p, &Problem::new(Component::Perms, err));
                         *entry.sides_mut().0 = None;
                         unprepared.insert(p, ());
-                        changed = true;
                     }
                     self.prerequisites(p, obj, &unprepared)
                 }
@@ -398,7 +393,7 @@ impl<'a> Run<'a> {
             for message in crate::identity::fallbacks(&self.tree.accounts, &entry) {
                 self.tree.notes.add(p, message);
             }
-            if changed {
+            if entry != recorded {
                 self.merged.insert(p.to_owned(), &entry)?;
             }
             if parent.is_some() {
@@ -708,18 +703,15 @@ impl<'a> Run<'a> {
         accounts: &SystemAccounts,
     ) -> Result<()> {
         for effect in effects {
-            let (key, recorded, number, name) = match effect {
-                Effect::Owner(v) => {
-                    let id = *v;
-                    ("owner", &e.owner, id, accounts.user_name_checked(id)?)
-                }
-                Effect::Group(v) => {
-                    let id = *v;
-                    ("group", &e.group, id, accounts.group_name_checked(id)?)
-                }
+            let (role, number) = match *effect {
+                Effect::Owner(id) => (Role::Owner, id),
+                Effect::Group(id) => (Role::Group, id),
                 _ => continue,
             };
-            if let (Some(Identity::Id(_)), Some(name)) = (recorded, name) {
+            if let Some(Identity::Id(_)) = e.identity(role)
+                && let Some(name) = accounts.name(role, number)?
+            {
+                let key = role.key();
                 self.tree.notes.add(
                     p,
                     format_args!("{key}: number {number} is {} on this system", name.encode()),

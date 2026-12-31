@@ -41,12 +41,7 @@ fn check(rc: i32) -> io::Result<()> {
     (rc == 0).ok_or_else(io::Error::last_os_error)
 }
 fn multilabel(file: &File) -> Result<bool> {
-    let mut stat = std::mem::MaybeUninit::<libc::statfs>::zeroed();
-    // SAFETY: fstatfs initializes the matching FreeBSD statfs on success.
-    unsafe {
-        check(libc::fstatfs(file.as_raw_fd(), stat.as_mut_ptr()))?;
-        Ok(stat.assume_init().f_flags & 0x04000000 != 0) // MNT_MULTILABEL
-    }
+    Ok(rustix::fs::fstatfs(file)?.f_flags & 0x04000000 != 0) // MNT_MULTILABEL
 }
 fn read(file: &File, policy: Policy) -> Result<Option<Vec<u8>>> {
     let key = short(policy);

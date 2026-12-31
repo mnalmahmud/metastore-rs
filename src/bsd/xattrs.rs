@@ -5,7 +5,7 @@ use crate::{
     batch::{self, Change, Store},
     effect::Effect,
     inspection::Notice,
-    report::unsupported,
+    report::{denied, unsupported},
 };
 use std::{collections::BTreeMap, fs::File, io};
 fn reserved(key: &[u8]) -> bool {
@@ -195,7 +195,7 @@ pub fn capture(
     for &space in SPACES.iter().filter(|space| spaces.contains(space)) {
         match observe(f, space) {
             Ok(values) => out.insert(space, Namespace::complete(values)?),
-            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+            Err(e) if denied(&e) => {
                 notices.push(Notice::Incomplete(space.key()));
                 unknown.set(space.field(), true);
             }

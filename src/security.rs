@@ -69,12 +69,12 @@ pub fn supported(label: Label) -> bool {
 struct CapabilitySet(u64);
 impl Serialize for CapabilitySet {
     fn serialize<S: Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
-        wire::write_names(s, self.0, CAPS)
+        wire::write_names(s, self.0, CAPS.iter().copied())
     }
 }
 impl<'de> Deserialize<'de> for CapabilitySet {
     fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
-        wire::read_names(d, CAPS).map(Self)
+        wire::read_names(d, CAPS.iter().copied()).map(Self)
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

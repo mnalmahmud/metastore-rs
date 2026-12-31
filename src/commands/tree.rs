@@ -405,13 +405,7 @@ fn keep_foreign(old: &Entries, tree: &Tree, p: &Path, v: &Entry, e: &mut Entry) 
             &tree.accounts,
         )
     };
-    let same = super::adapt::convert(tree, old, p, v, false).and_then(equal);
-    // They can also come from `restore --permissive`.
-    let wider = || {
-        let wanted = super::adapt::converted(tree, old, p, v, true).ok()?;
-        equal(wanted.map(|(policy, _)| policy)).ok()
-    };
-    match same.map(|same| same || wider() == Some(true)) {
+    match super::adapt::made_from(tree, old, p, v, equal) {
         Ok(true) => e.windows = None,
         Ok(false) => (),
         Err(err) => tree
@@ -432,18 +426,11 @@ fn keep_foreign(old: &Entries, tree: &Tree, p: &Path, v: &Entry, e: &mut Entry) 
         return Ok(());
     };
     if v.permissions.is_none() {
-        let same = |wanted: Permissions| {
-            live.access.is_none()
-                && crate::permissions::equivalent(&wanted, live, &tree.accounts).unwrap_or(false)
+        let same = |wanted: Option<Permissions>| {
+            let equal = |v| crate::permissions::equivalent(v, live, &tree.accounts);
+            Ok(live.access.is_none() && wanted.as_ref().is_some_and(|v| equal(v).unwrap_or(false)))
         };
-        let wanted = super::adapt::convert(tree, old, p, v, false);
-        // They can also come from `restore --permissive`.
-        let wider = || {
-            super::adapt::converted(tree, old, p, v, true)
-                .ok()
-                .flatten()
-        };
-        if wanted.ok().flatten().is_some_and(same) || wider().is_some_and(|(v, _)| same(v)) {
+        if super::adapt::made_from(tree, old, p, v, same).unwrap_or(false) {
             e.permissions = None;
         }
     }

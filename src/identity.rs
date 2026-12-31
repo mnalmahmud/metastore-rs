@@ -271,11 +271,6 @@ impl Role {
         }
     }
 }
-#[derive(Clone, Copy, Debug)]
-pub enum Class {
-    User,
-    Group,
-}
 /// A recorded name that exists nowhere on this system. It matches no live
 /// identity. A failed lookup is a different error and never becomes this.
 #[derive(Debug, thiserror::Error)]
@@ -300,11 +295,7 @@ impl fmt::Display for Unresolved {
 }
 pub fn resolve(a: &SystemAccounts, role: Role, v: &Identity) -> Result<u32> {
     let (id, _) = lookup(a, role, v)?;
-    match role {
-        Role::Project => Ok(id),
-        Role::Owner => Class::User.check_assignment(id),
-        Role::Group => Class::Group.check_assignment(id),
-    }
+    role.check_assignment(id)
 }
 /// Describe each identity in the entry that relies on its stored number.
 pub fn fallbacks(a: &SystemAccounts, e: &Entry) -> Vec<String> {
@@ -351,22 +342,14 @@ fn lookup(a: &SystemAccounts, role: Role, v: &Identity) -> Result<(u32, bool)> {
         Identity::Named { name, id } => (name, *id),
         _ => return Err(format!("this system has no such {} identity", role.noun()).into()),
     };
-    let find = |name: &Name| -> Result<Option<u32>> {
-        let name = name.as_bytes();
-        Ok(match role {
-            Role::Owner => a.user_id_checked(name)?,
-            Role::Project => crate::project::Projects::of(a)?.id(name),
-            Role::Group => a.group_id_checked(name)?,
-        })
-    };
-    if let Some(id) = find(name)? {
+    if let Some(id) = a.id(role, name.as_bytes())? {
         return Ok((id, false));
     }
     let mut several = vec![];
     if role != Role::Project {
         let mut here = vec![];
         for other in a.aliases.on_unix(role == Role::Group, name) {
-            if let Some(id) = find(other)? {
+            if let Some(id) = a.id(role, other.as_bytes())? {
                 here.push(id);
                 several.push(other.encode());
             }
@@ -379,15 +362,9 @@ fn lookup(a: &SystemAccounts, role: Role, v: &Identity) -> Result<(u32, bool)> {
     }
     if let Some(id) = id
         && several.is_empty()
+        && a.name(role, id)?.is_none()
     {
-        let taken = match role {
-            Role::Owner => a.user_name_checked(id)?.is_some(),
-            Role::Project => crate::project::Projects::of(a)?.name(id).is_some(),
-            Role::Group => a.group_name_checked(id)?.is_some(),
-        };
-        if !taken {
-            return Ok((id, true));
-        }
+        return Ok((id, true));
     }
     Err(Unresolved {
         noun: role.noun(),
@@ -423,11 +400,7 @@ impl Mapping {
         Ok(Self { ranges, overflow })
     }
     #[cfg(target_os = "linux")]
-    fn read(class: Class) -> Result<Self> {
-        let kind = match class {
-            Class::User => "uid",
-            Class::Group => "gid",
-        };
+    fn read(kind: &str) -> Result<Self> {
         let map = std::fs::read_to_string(format!("/proc/thread-self/{kind}_map"))
             .map_err(|err| format!("/proc/thread-self/{kind}_map: {err}"))?;
         let mut found = Self::parse(&map, u32::MAX)?;
@@ -441,7 +414,7 @@ impl Mapping {
         Ok(found)
     }
     #[cfg(not(target_os = "linux"))]
-    fn read(_: Class) -> Result<Self> {
+    fn read(_: &str) -> Result<Self> {
         Self::parse("0 0 4294967295", u32::MAX)
     }
     fn mapped(&self, id: u32) -> bool {
@@ -453,37 +426,38 @@ impl Mapping {
         self.mapped(id) && (id != self.overflow || self.ranges == ALL)
     }
 }
-impl Class {
-    fn mapping(self) -> Result<&'static Mapping> {
+impl Role {
+    /// Which numbers mean something here. Projects have no such limit.
+    fn mapping(self) -> Result<Option<&'static Mapping>> {
         static USERS: OnceLock<Mapping> = OnceLock::new();
         static GROUPS: OnceLock<Mapping> = OnceLock::new();
-        let cell = match self {
-            Self::User => &USERS,
-            Self::Group => &GROUPS,
+        let (cell, kind) = match self {
+            Self::Owner => (&USERS, "uid"),
+            Self::Group => (&GROUPS, "gid"),
+            Self::Project => return Ok(None),
         };
-        if let Some(m) = cell.get() {
-            return Ok(m);
+        if cell.get().is_none() {
+            let _ = cell.set(Mapping::read(kind)?);
         }
-        let m = Mapping::read(self)?;
-        Ok(cell.get_or_init(|| m))
+        Ok(cell.get())
+    }
+    fn label(self) -> &'static str {
+        match self {
+            Self::Owner => "UID",
+            _ => "GID",
+        }
     }
     pub fn check_observation(self, id: u32) -> Result<()> {
-        if !self.mapping()?.observable(id) {
+        if self.mapping()?.is_some_and(|m| !m.observable(id)) {
             return Err(format!("ambiguous or unmapped native {} {id}", self.label()).into());
         }
         Ok(())
     }
     pub fn check_assignment(self, id: u32) -> Result<u32> {
-        if !self.mapping()?.mapped(id) {
+        if self.mapping()?.is_some_and(|m| !m.mapped(id)) {
             return Err(format!("unmapped target {} {id}", self.label()).into());
         }
         Ok(id)
-    }
-    fn label(self) -> &'static str {
-        match self {
-            Self::User => "UID",
-            Self::Group => "GID",
-        }
     }
 }
 #[cfg(test)]

@@ -15,7 +15,7 @@ use crate::{
     time::Time,
     wire::{empty, filled, present, unique},
 };
-use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 #[derive(Serialize, Deserialize)]
@@ -67,7 +67,7 @@ pub struct Line {
         skip_serializing_if = "Option::is_none"
     )]
     project: Option<Identity>,
-    #[serde(default, with = "flags", skip_serializing_if = "empty")]
+    #[serde(default, with = "crate::fields::flags", skip_serializing_if = "empty")]
     flags: Fields,
     #[serde(
         default,
@@ -91,34 +91,6 @@ pub struct Line {
     unknown: Fields,
 }
 crate::wire::strict!(Line, write);
-/// The flags that are set, without the `flags.` that they have among the fields.
-mod flags {
-    use super::*;
-    pub fn serialize<S: Serializer>(on: &Fields, s: S) -> std::result::Result<S::Ok, S::Error> {
-        let set = Fields::flags().filter(|(_, flag)| on.contains(*flag));
-        s.collect_seq(set.map(|(name, _)| name))
-    }
-    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Fields, D::Error> {
-        let mut on = Fields::default();
-        crate::wire::words(d, |word| {
-            let known = Fields::flags().find(|(name, _)| *name == word);
-            let Some((_, flag)) = known else {
-                let names: Vec<_> = Fields::flags().map(|(name, _)| name).collect();
-                let names = names.join(", ");
-                return Err(format!("unknown flag {word:?}, use {names}"));
-            };
-            if on.contains(flag) {
-                return Err(format!("{word:?} is there twice"));
-            }
-            on.set(flag, true);
-            Ok(())
-        })?;
-        if on.is_empty() {
-            return Err(D::Error::custom("empty value"));
-        }
-        Ok(on)
-    }
-}
 impl Line {
     /// The line for this entry in a snapshot that saves these fields.
     pub fn new(e: Entry, fields: Fields) -> Self {

@@ -7,7 +7,7 @@ use crate::{
     entry::Flags,
     flag_bits::{self as bits, APPEND, FLAGS, IMMUTABLE},
     native::Object,
-    report::{ROOT, Unsupported, unsupported},
+    report::{ROOT, Unsupported, denied, unsupported},
 };
 pub use bits::{PROJECT_INHERIT, projects};
 use std::{fs::File, io};
@@ -118,14 +118,13 @@ pub fn set(f: &File, before: u32, after: u32) -> Result<()> {
     if bits::read(f)? != Some(before) {
         return Err("file flags changed".into());
     }
-    let refused = |err: &io::Error| err.kind() == io::ErrorKind::PermissionDenied;
     // `casefold` needs an empty folder.
     let full = |err: &io::Error| err.kind() == io::ErrorKind::DirectoryNotEmpty;
     let mut now = after;
-    let (mut denied, mut missing, mut late) = (0, 0, 0);
+    let (mut refused, mut missing, mut late) = (0, 0, 0);
     match bits::write(f, after) {
         Ok(()) => (),
-        Err(err) if refused(&err) || unsupported(&err) || full(&err) => {
+        Err(err) if denied(&err) || unsupported(&err) || full(&err) => {
             now = before;
             let (clear, enable) = (before & !after, after & !before);
             // Protection goes first when cleared and last when set.
@@ -142,7 +141,7 @@ pub fn set(f: &File, before: u32, after: u32) -> Result<()> {
                     crate::signals::Interrupts::check()?;
                     match bits::write(f, now ^ bit) {
                         Ok(()) => now ^= bit,
-                        Err(err) if refused(&err) => denied |= bit,
+                        Err(err) if denied(&err) => refused |= bit,
                         Err(err) if unsupported(&err) => missing |= bit,
                         Err(err) if full(&err) => late |= bit,
                         Err(err) => return Err(err.into()),
@@ -155,11 +154,11 @@ pub fn set(f: &File, before: u32, after: u32) -> Result<()> {
     if bits::read(f)? != Some(now) {
         return Err("file flag verification failed".into());
     }
-    if denied | late != 0 {
+    if refused | late != 0 {
         let because = |set, why| (set != 0).then(|| format!("{} not changed, {why}", names(set)));
         let needs = format!("needs {ROOT}");
         let reasons = [
-            because(denied, &*needs),
+            because(refused, &*needs),
             because(late, "the folder is not empty"),
         ];
         let mut text = Vec::from_iter(reasons.into_iter().flatten()).join(", and ");

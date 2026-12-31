@@ -148,7 +148,7 @@ impl Object {
         let file = if meta.is_file() || meta.is_dir() {
             match open(&dir, name, READ) {
                 // macOS says the second one for folders such as Documents.
-                Err(Errno::ACCESS | Errno::PERM) => {
+                Err(err) if crate::report::denied(&err) => {
                     closed = true;
                     LOOK.map(|flags| open(&dir, name, flags)).transpose()?
                 }

@@ -6,7 +6,7 @@ use crate::{
     accounts::SystemAccounts,
     effect::Effect,
     entry::Kind,
-    identity::{Identity, resolve},
+    identity::{Identity, Role, resolve},
     native::Object,
     plan::{Identities, Standing},
     policy::{Classes, Grant, Permissions, Special, Subject},
@@ -52,20 +52,17 @@ pub fn decode_acl(buf: &[u8], live: Option<&SystemAccounts>) -> Result<Classes> 
                 }
                 // Binary records carry literal IDs. Only live observations
                 // may associate them with local account names.
-                let n = match live {
-                    Some(a) if tag == 2 => {
-                        crate::identity::Class::User.check_observation(id)?;
-                        a.user_name_checked(id)?
-                    }
+                let role = if tag == 2 { Role::Owner } else { Role::Group };
+                let id = match live {
                     Some(a) => {
-                        crate::identity::Class::Group.check_observation(id)?;
-                        a.group_name_checked(id)?
+                        role.check_observation(id)?;
+                        a.observed(role, id)?
                     }
-                    None => None,
+                    None => Identity::Id(id),
                 };
                 grants.push(Grant {
                     group: tag == 8,
-                    id: Identity::observed(id, n)?,
+                    id,
                     allow: perm,
                 });
             }

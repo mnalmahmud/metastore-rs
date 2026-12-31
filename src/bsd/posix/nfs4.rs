@@ -5,7 +5,7 @@ use crate::{
     accounts::SystemAccounts,
     effect::Effect,
     entry::Kind,
-    identity::{Class, Identity, Role, resolve},
+    identity::{Identity, Role, resolve},
     native::Object,
     ordered::{Action, Change, Dialect, Entry, replace},
     policy::{Permissions, Rule, Rules, Special, Subject},
@@ -67,15 +67,13 @@ impl Principal {
     }
 }
 fn render(row: &Row, a: &SystemAccounts) -> Result<Rule> {
+    let name = |role: Role, id| {
+        role.check_observation(id)?;
+        a.observed(role, id)
+    };
     let subject = match row.principal {
-        Principal::User(id) => {
-            Class::User.check_observation(id)?;
-            Subject::User(Identity::observed(id, a.user_name_checked(id)?)?)
-        }
-        Principal::NamedGroup(id) => {
-            Class::Group.check_observation(id)?;
-            Subject::Group(Identity::observed(id, a.group_name_checked(id)?)?)
-        }
+        Principal::User(id) => Subject::User(name(Role::Owner, id)?),
+        Principal::NamedGroup(id) => Subject::Group(name(Role::Group, id)?),
         _ => row.principal.subject(),
     };
     Dialect::Nfs4.decode(subject, row.action, row.mask, row.flags)

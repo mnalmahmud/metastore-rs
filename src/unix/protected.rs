@@ -8,7 +8,7 @@ use crate::{
     permissions::ACCESS,
     report::denied,
 };
-use std::{fs::File, io, os::unix::fs::MetadataExt};
+use std::{fs::File, os::unix::fs::MetadataExt};
 
 pub struct Restore {
     file: File,
@@ -94,7 +94,7 @@ pub fn grant(obj: &Object, rights: u32) -> Result<Restore> {
 pub fn open(obj: &Object) -> Result<File> {
     match obj.reopen() {
         Ok(f) => return Ok(f),
-        Err(err) if err.kind() == io::ErrorKind::PermissionDenied => (),
+        Err(err) if denied(&err) => (),
         Err(err) => return Err(err.into()),
     }
     if obj.now()?.mode != obj.meta.mode {

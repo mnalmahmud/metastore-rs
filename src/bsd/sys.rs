@@ -1,17 +1,8 @@
 //! Native interfaces that need platform-specific ABI types.
-use std::{fs::File, io, os::fd::AsRawFd};
+use std::{fs::File, io};
 
 pub fn pseudo(file: &File) -> io::Result<bool> {
-    let mut stat = std::mem::MaybeUninit::<libc::statfs>::zeroed();
-    // SAFETY: the buffer matches the target's syscall and is read only on success.
-    let data = unsafe {
-        let rc = libc::fstatfs(file.as_raw_fd(), stat.as_mut_ptr());
-        if rc != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        stat.assume_init()
-    };
-    let name = data.f_fstypename.map(|b| b as u8);
+    let name = rustix::fs::fstatfs(file)?.f_fstypename.map(|b| b as u8);
     Ok(matches!(
         name.split(|b| *b == 0).next().unwrap_or_default(),
         b"devfs"
