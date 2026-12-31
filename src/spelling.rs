@@ -1,6 +1,6 @@
 //! Match stored components by filesystem lookup, never by guessing a
 //! filesystem's Unicode normalization or case conversion rules. Only to tell the
-//! hard links of one file apart, which no lookup can, compare without case.
+//! hard links of one file apart, which no lookup can, compare without either.
 #![forbid(unsafe_code)]
 use crate::{
     Result,
@@ -8,6 +8,7 @@ use crate::{
     native::Object,
     snapshot::display,
 };
+use gix::utils::str::precompose;
 use std::{
     collections::{HashMap, HashSet},
     ffi::{OsStr, OsString},
@@ -31,7 +32,7 @@ pub struct Spellings<'a> {
 
 /// The name in the folder that this one means there.
 fn literal<'n>(names: &'n HashSet<OsString>, name: &OsStr) -> Option<&'n OsString> {
-    let folded = |name: &OsStr| name.to_string_lossy().to_lowercase();
+    let folded = |name: &OsStr| precompose(name.to_string_lossy()).to_lowercase();
     names.get(name).or_else(|| {
         let wanted = folded(name);
         names.iter().find(|name| folded(name) == wanted)
@@ -144,7 +145,8 @@ impl<'a> Spellings<'a> {
         let stored = *known.unwrap_or(&first);
         if stored != path {
             let name = stored.file_name().unwrap();
-            let single = obj.meta.links < 2;
+            // The link count of a folder says how many are in it.
+            let single = obj.meta.is_dir() || obj.meta.links < 2;
             // A literal sibling already accounts for this stored spelling, and
             // another hard link can be the one that it means.
             let names = self.names(root, stored.parent().unwrap())?;

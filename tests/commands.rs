@@ -981,6 +981,13 @@ fn hard_links_keep_their_names_where_case_does_not_count() {
     // These two are one file here.
     t.record("", &[&row("Foo"), &row("foo")]);
     assert!(stderr(&t.run(1, &["save"])).contains("spelling collision"));
+    // The same letter as one character and as two.
+    fs::hard_link(t.path("Foo"), t.path("\u{e9}")).unwrap();
+    if t.path("e\u{301}").exists() {
+        t.record("", &[&row("bar"), &row("e\u{301}")]);
+        t.run(0, &["save"]);
+        assert_eq!(names(), [".", "Foo", "bar", "e\u{301}", "item"]);
+    }
 }
 #[test]
 fn names_of_one_file_are_restored_before_their_folders_close() {
