@@ -208,7 +208,8 @@ same answers. Wine cannot show this, as it turns the rules into Unix modes.
 - Two recorded names for the same file, such as `a` and `A`, are refused by
   `spelling.rs`. It asks the file system, so names that do not exist yet are not
   compared. Creating the second folder then fails. Hard links in one folder are
-  the same file too, so there it compares the names without case.
+  the same file too, so there it compares the names. Case makes no difference, nor
+  does the way in which Unicode writes a letter such as `é`.
 - `PathBuf::push` adds `\`. For a path in the tree use `relpath::push`.
 
 ### Between Unix and Windows
