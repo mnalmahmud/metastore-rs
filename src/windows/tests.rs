@@ -857,6 +857,11 @@ fn audit_rules_are_restored_and_integrity_labels_stay() -> Result<()> {
     acl(&folder, clear)?;
     fs::create_dir(t.path("Sub/new"))?;
     fs::write(t.path("Sub/new/deep"), b"x")?;
+    // Nor does a folder in between stop them that shows its owner nothing.
+    fs::create_dir(t.path("Sub/new/closed"))?;
+    fs::write(t.path("Sub/new/closed/deep"), b"x")?;
+    let only = ["/inheritance:r", "/grant:r", "*S-1-5-32-546:R"];
+    icacls(&t.path("Sub/new/closed"), &only)?;
     let found = t.diff()?;
     let found: Vec<_> = found.iter().map(|d| (&d.path, d.property)).collect();
     let perms = "windows_perms";
@@ -864,7 +869,10 @@ fn audit_rules_are_restored_and_integrity_labels_stay() -> Result<()> {
     t.restore()?;
     assert_eq!([acl(&folder, "")?, acl(&item, "")?], before);
     assert_eq!(shown(&item)?, label);
-    assert_eq!(acl(&t.path("Sub/new/deep"), "")?, "(AU;IDSA;SD;;;WD)");
+    for name in ["Sub/new/deep", "Sub/new/closed/deep"] {
+        assert_eq!(acl(&t.path(name), "")?, "(AU;IDSA;SD;;;WD)", "{name}");
+    }
+    icacls(&t.path("Sub/new/closed"), &["/reset"])?;
     assert_eq!(t.diff()?, []);
     // Taken away on purpose.
     acl(&item, clear)?;
