@@ -13,14 +13,16 @@ for file in "$folder"/metastore-rs-*; do
 done
 if grep '@metastore' "$folder/PKGBUILD"; then echo "a download is missing" >&2; exit 1; fi
 
-# Not pinned, because Arch only supports its newest state. It sees no secrets.
+# Not pinned, because Arch only supports its newest state. It sees no secrets and
+# cannot change what gets published, only print .SRCINFO.
 # makepkg refuses to run as root.
-docker run --rm -v "$folder:/package" archlinux:base-devel sh -euc '
+docker run --rm -v "$folder:/package:ro" archlinux:base-devel sh -euc '
     useradd -m builder
     cp -R /package /home/builder/package
     chown -R builder /home/builder/package
     cd /home/builder/package
-    runuser -u builder -- makepkg --printsrcinfo >/package/.SRCINFO
+    runuser -u builder -- makepkg --printsrcinfo
+    exec >&2
     if [ "$1" = build ]; then
         . ./PKGBUILD
         pacman -Syu --noconfirm --needed "${depends[@]}" "${makedepends[@]}" "${checkdepends[@]}"
@@ -28,4 +30,4 @@ docker run --rm -v "$folder:/package" archlinux:base-devel sh -euc '
         pacman -U --noconfirm "$pkgname-$pkgver"-*.pkg.tar.zst
         metastore --version
     fi
-' sh "${4:-}"
+' sh "${4:-}" >"$folder/.SRCINFO"

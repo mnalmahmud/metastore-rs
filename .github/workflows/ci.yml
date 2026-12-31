@@ -88,7 +88,7 @@ jobs:
         run: |
           rustup target add "$CARGO_BUILD_TARGET"
           sudo apt-get update
-          sudo apt-get install -y acl musl-tools
+          sudo apt-get install -y acl libcap2-bin musl-tools
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - &lint
         name: Lint
@@ -106,7 +106,7 @@ jobs:
         if: matrix.arch == 'x86_64'
         run: |
           sudo apt-get install -y --no-install-recommends linux-image-virtual \
-            qemu-system-x86 cpio zstd attr libcap2-bin e2fsprogs btrfs-progs \
+            qemu-system-x86 cpio zstd attr e2fsprogs btrfs-progs \
             xfsprogs f2fs-tools nfs-kernel-server
           sudo chmod a+r /boot/vmlinuz-*
           sudo chmod a+rw /dev/kvm
