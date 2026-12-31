@@ -24,7 +24,7 @@ anstyle = "1"
 clap = { version = "4", features = ["derive"] }
 clap_complete = "4"
 gix = { version = "0.91", default-features = false, features = ["index", "sha1", "sha256"] }
-ignore = "0.4"
+ignore = "0.4.35" # older ones forget all rules above a line with only `!`
 jiff = { version = "1", default-features = false, features = ["std"] }
 libc = "0.2"
 linux-raw-sys = { version = "0.12", features = ["general", "ioctl"] }
@@ -37,7 +37,7 @@ thiserror = "2"
 rustix = { version = "1", features = ["fs", "process"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Wdk_Foundation",
     "Wdk_Storage_FileSystem",
     "Win32_Security_Authorization",

@@ -190,13 +190,14 @@ fn exclusions_hold_and_an_unchanged_save_keeps_the_file() {
     let t = Tree::new();
     fs::create_dir(t.path("private")).unwrap();
     t.file("private/secret", 0o600);
+    // A line with only `!` means nothing, as in Git.
     write(
         &t,
         ".metadata",
-        "{\"metastore\":1,\"ignore\":[\"/private/\"]}\n",
+        "{\"metastore\":1,\"ignore\":[\"/private/\",\"!\"]}\n",
     );
     t.run(0, &["save"]);
-    assert_eq!(rows(&t)[0]["ignore"], json!(["/private/"]));
+    assert_eq!(rows(&t)[0]["ignore"], json!(["/private/", "!"]));
     assert_eq!(paths(&t), [".", "item"]);
     let inode = || t.path(".metadata").metadata().unwrap().ino();
     let before = (t.snapshot(), inode());
