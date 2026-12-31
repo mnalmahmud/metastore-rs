@@ -115,6 +115,64 @@ fn collapsed_sparse_index_drops_removed_files() {
     assert!(!root.join("away").exists());
 }
 #[test]
+fn folders_of_an_ordinary_sparse_checkout_stay_recorded_and_away() {
+    let t = Tree::new();
+    t.tool("git", &["init", "-q"]);
+    let root = t.0.path();
+    for name in ["away/nested", "half"] {
+        fs::create_dir_all(root.join(name)).unwrap();
+        fs::write(root.join(name).join("gone"), "").unwrap();
+    }
+    fs::write(root.join("half/here"), "").unwrap();
+    t.tool("git", &["add", "item", "away", "half"]);
+    t.commit("base");
+    t.run(0, &["save"]);
+    let old = t.snapshot();
+    // What `git sparse-checkout` does without a sparse index.
+    for name in ["away/nested/gone", "half/gone"] {
+        t.tool("git", &["update-index", "--skip-worktree", name]);
+    }
+    fs::remove_dir_all(root.join("away")).unwrap();
+    fs::remove_file(root.join("half/gone")).unwrap();
+    t.chmod("half", 0o700);
+    t.run(0, &["restore"]);
+    assert!(!root.join("away").exists());
+    assert_ne!(t.mode("half"), 0o700);
+    t.run(0, &["save"]);
+    assert_eq!(old, t.snapshot());
+}
+#[test]
+fn a_blocked_git_folder_keeps_an_untracked_folder_in_it() {
+    let t = Tree::git();
+    fs::create_dir_all(t.path("blocked/empty")).unwrap();
+    t.run(0, &["save"]);
+    let old = t.snapshot();
+    t.chmod("blocked", 0);
+    let out = t.command(EXE).arg("save").output().unwrap();
+    t.chmod("blocked", 0o755);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let paths = |text: &str| text.matches("\"path\"").count();
+    assert_eq!(paths(&old), paths(&t.snapshot()));
+}
+#[test]
+fn restore_does_not_open_a_recorded_folder_that_is_ignored_now() {
+    let t = Tree::git();
+    fs::create_dir(t.path("private")).unwrap();
+    t.run(0, &["save"]);
+    fs::write(t.path(".gitignore"), "private/\n").unwrap();
+    t.chmod("private", 0);
+    let changed = || {
+        use std::os::unix::fs::MetadataExt;
+        let m = t.path("private").metadata().unwrap();
+        (m.mode() & 0o7777, m.ctime(), m.ctime_nsec())
+    };
+    let before = changed();
+    t.run(0, &["restore"]);
+    let after = changed();
+    t.chmod("private", 0o700);
+    assert_eq!(before, after);
+}
+#[test]
 fn git_snapshot_without_repository_limits_changes_to_present_entries() {
     let t = Tree::new();
     let root = t.0.path();

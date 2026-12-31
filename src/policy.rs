@@ -221,11 +221,14 @@ impl Permissions {
     /// Whether macOS can hold these rules, which stand beside a mode there.
     pub fn by_uuid(&self) -> bool {
         let uuid = |row: &Rule| matches!(row.subject, Subject::Uuid(_));
+        let plain = [Controls::default(), Controls::CLOSED];
         self.classes.is_some()
+            && self.mask().is_none()
+            && self.default.is_none()
             && self
                 .access
                 .as_ref()
-                .is_some_and(|r| r.rows.iter().all(uuid))
+                .is_some_and(|r| plain.contains(&r.controls) && r.rows.iter().all(uuid))
     }
     /// Whether Windows can hold these rules. An empty list there means that a file
     /// only takes the rules of its folder, unless it is protected.
@@ -287,4 +290,14 @@ impl Permissions {
         }
         Ok(())
     }
+}
+
+#[test]
+#[cfg(unix)]
+fn only_a_plain_mode_stands_beside_rules_on_macos() {
+    let by_uuid = |v| crate::perms::sample::unix(v).by_uuid();
+    use serde_json::json;
+    assert!(by_uuid(json!(["closed", "rwxr-x---"])));
+    assert!(!by_uuid(json!(["auto", "rwxr-x---"])));
+    assert!(!by_uuid(json!(["closed", {"limit":"r--"}, "rwxr-x---"])));
 }

@@ -2,7 +2,7 @@
 #![forbid(unsafe_code)]
 use serde::{
     Deserialize, Deserializer, Serializer,
-    de::{Error, IntoDeserializer, MapAccess, Visitor},
+    de::{Error, IntoDeserializer, MapAccess, SeqAccess, Visitor},
 };
 use std::{collections::BTreeMap, fmt, marker::PhantomData};
 
@@ -112,35 +112,56 @@ where
 }
 
 /// Names in their written order, each with the bit it stands for.
-pub type Names = [(&'static str, u64)];
+pub type Names = [Bit];
+pub type Bit = (&'static str, u64);
+/// Read a list of words one at a time, as a snapshot can have millions of them.
+pub fn words<'de, D: Deserializer<'de>>(
+    d: D,
+    each: impl FnMut(&str) -> Result<(), String>,
+) -> Result<(), D::Error> {
+    struct Words<F>(F);
+    impl<'de, F: FnMut(&str) -> Result<(), String>> Visitor<'de> for Words<F> {
+        type Value = ();
+        fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+            f.write_str("a list of words")
+        }
+        fn visit_seq<A: SeqAccess<'de>>(mut self, mut seq: A) -> Result<(), A::Error> {
+            while let Some(word) = seq.next_element::<String>()? {
+                (self.0)(&word).map_err(A::Error::custom)?;
+            }
+            Ok(())
+        }
+    }
+    d.deserialize_seq(Words(each))
+}
 /// People also write these lists, so any order is read.
-pub fn read_names<'de, D: Deserializer<'de>>(d: D, names: &'static Names) -> Result<u64, D::Error> {
+pub fn read_names<'de, D: Deserializer<'de>>(
+    d: D,
+    names: impl Iterator<Item = Bit> + Clone,
+) -> Result<u64, D::Error> {
     let mut bits = 0;
-    for word in Vec::<String>::deserialize(d)? {
-        let known = names.iter().find(|(name, _)| *name == word);
-        let (_, bit) = known.ok_or_else(|| D::Error::custom(unknown(&word, names)))?;
+    words(d, |word| {
+        let known = names.clone().find(|(name, _)| *name == word);
+        let (_, bit) = known.ok_or_else(|| unknown(word, names.clone()))?;
         if bits & bit != 0 {
-            return Err(D::Error::custom(format_args!("{word:?} is there twice")));
+            return Err(format!("{word:?} is there twice"));
         }
         bits |= bit;
-    }
+        Ok(())
+    })?;
     Ok(bits)
 }
-pub fn unknown(word: &str, names: &Names) -> String {
-    let names: Vec<_> = names.iter().map(|(name, _)| *name).collect();
+pub fn unknown(word: &str, names: impl Iterator<Item = Bit>) -> String {
+    let names: Vec<_> = names.map(|(name, _)| name).collect();
     format!("unknown word {word:?}, use {}", names.join(", "))
 }
 pub fn write_names<S: Serializer>(
     s: S,
     bits: u64,
-    names: &'static Names,
+    names: impl Iterator<Item = Bit>,
 ) -> std::result::Result<S::Ok, S::Error> {
-    s.collect_seq(
-        names
-            .iter()
-            .filter(|(_, bit)| bits & bit != 0)
-            .map(|(name, _)| name),
-    )
+    let set = names.filter(|(_, bit)| bits & bit != 0);
+    s.collect_seq(set.map(|(name, _)| name))
 }
 
 /// Define a set that is written as an ordered list of names.
@@ -189,12 +210,12 @@ macro_rules! names {
             }
             impl serde::Serialize for $set {
                 fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
-                    crate::wire::write_names(s, self.0, Self::NAMES)
+                    crate::wire::write_names(s, self.0, Self::NAMES.iter().copied())
                 }
             }
             impl<'de> serde::Deserialize<'de> for $set {
                 fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
-                    crate::wire::read_names(d, Self::NAMES).map(Self)
+                    crate::wire::read_names(d, Self::NAMES.iter().copied()).map(Self)
                 }
             }
         };

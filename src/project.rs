@@ -1,7 +1,10 @@
 //! Project assignments are independent of Unix user and group identities.
 use crate::{Result, accounts::SystemAccounts, snapshot::display};
 #[cfg(target_os = "linux")]
-use crate::{effect::Effect, identity::Identity};
+use crate::{
+    effect::Effect,
+    identity::{Identity, Role},
+};
 #[cfg(target_os = "linux")]
 use std::fs::File;
 use std::{collections::BTreeMap, io, path::Path};
@@ -64,9 +67,7 @@ pub fn capture(f: &File, a: &SystemAccounts) -> Result<Option<Identity>> {
         Some(state) if crate::flags::projects(f)? => state,
         _ => return Ok(None),
     };
-    let id = state.fsx_projid;
-    let name = Projects::of(a)?.name(id).map(Into::into);
-    Identity::observed(id, name).map(Some)
+    a.observed(Role::Project, state.fsx_projid).map(Some)
 }
 #[cfg(target_os = "linux")]
 pub fn plan(f: &File, after: u32) -> Result<Option<Effect>> {

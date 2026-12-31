@@ -15,7 +15,7 @@ use crate::{
     time::Time,
     wire::{empty, filled, present, unique},
 };
-use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 #[derive(Serialize, Deserialize)]
@@ -67,7 +67,7 @@ pub struct Line {
         skip_serializing_if = "Option::is_none"
     )]
     project: Option<Identity>,
-    #[serde(default, with = "flags", skip_serializing_if = "empty")]
+    #[serde(default, with = "crate::fields::flags", skip_serializing_if = "empty")]
     flags: Fields,
     #[serde(
         default,
@@ -91,35 +91,6 @@ pub struct Line {
     unknown: Fields,
 }
 crate::wire::strict!(Line, write);
-/// The flags that are set, without the `flags.` that they have among the fields.
-mod flags {
-    use super::*;
-    pub fn serialize<S: Serializer>(on: &Fields, s: S) -> std::result::Result<S::Ok, S::Error> {
-        let set = Fields::flags().filter(|(_, flag)| on.contains(*flag));
-        s.collect_seq(set.map(|(name, _)| name))
-    }
-    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Fields, D::Error> {
-        let mut on = Fields::default();
-        for word in Vec::<String>::deserialize(d)? {
-            let known = Fields::flags().find(|(name, _)| *name == word);
-            let Some((_, flag)) = known else {
-                let names: Vec<_> = Fields::flags().map(|(name, _)| name).collect();
-                let names = names.join(", ");
-                return Err(D::Error::custom(format_args!(
-                    "unknown flag {word:?}, use {names}"
-                )));
-            };
-            if on.contains(flag) {
-                return Err(D::Error::custom(format_args!("{word:?} is there twice")));
-            }
-            on.set(flag, true);
-        }
-        if on.is_empty() {
-            return Err(D::Error::custom("empty value"));
-        }
-        Ok(on)
-    }
-}
 impl Line {
     /// The line for this entry in a snapshot that saves these fields.
     pub fn new(e: Entry, fields: Fields) -> Self {
@@ -137,7 +108,7 @@ impl Line {
         for (label, value) in e.security.labels {
             xattrs.extend(value.map(|value| (label.key().into(), value)));
         }
-        let zero = |id: &Identity| fields.contains(Fields::PROJECT) && id.number() == Some(0);
+        let zero = |id: &Identity| fields.contains(Fields::PROJECT) && *id == Identity::Id(0);
         let windows = e.windows.filter(|_| !bare);
         let default = e.permissions.as_ref().and_then(|v| v.default.as_deref());
         Self {
@@ -205,7 +176,7 @@ impl Line {
             }
         }
         for label in Label::ALL {
-            if known(label.field()) && label.fits(e.kind) && label.optional() && e.kind.regular() {
+            if known(label.field()) && label.fits(e.kind) && label.optional() {
                 e.security.labels.entry(label).or_insert(None);
             }
         }
@@ -214,7 +185,7 @@ impl Line {
             caps => caps.map(Some),
         };
         if e.kind.regular() {
-            let flags = fields.and(Fields::all_flags());
+            let flags = fields.and(Fields::flags_of(e.kind));
             if !self.unknown.contains(Fields::FLAGS) {
                 e.flags = Flags::new(flags, e.flags.on());
             }
@@ -261,6 +232,16 @@ mod tests {
     /// All but `flags` and `windows_perms`, which no header has.
     fn all() -> Fields {
         Fields::ALL.without(Fields::new(&[Fields::FLAGS, Fields::WINDOWS_PERMS]))
+    }
+    #[test]
+    fn a_name_for_project_0_is_kept() -> Result<()> {
+        let fields = Fields::PROJECT;
+        for (project, kept) in [(json!(["build", 0]), true), (json!(0), false)] {
+            let e = read(fields, &json!({"project":project}))?;
+            let line = json!(Line::new(e, fields));
+            assert_eq!(line.get("project").is_some(), kept, "{line}");
+        }
+        Ok(())
     }
     #[test]
     fn lines_come_back_as_they_were() -> Result<()> {
@@ -312,7 +293,7 @@ mod tests {
                 .all(|s| e.xattrs.get(*s).is_some_and(Namespace::is_complete))
         );
         assert_eq!(e.flags.iter().filter(|(_, on)| *on).count(), 1);
-        assert_eq!(e.flags.known(), Fields::all_flags());
+        assert_eq!(e.flags.known(), Fields::flags_of(Kind::File));
         assert_eq!(e.project, Some(Identity::Id(0)));
         assert_eq!(e.windows, Some(Permissions::rules(vec![])));
         // Every file has these, so nobody looked at them.
@@ -324,7 +305,10 @@ mod tests {
         let e = read(Fields::usual(true), &json!({}))?;
         assert!(e.xattrs.get(Space::Trusted).is_none() && e.project.is_none());
         let link = read(all(), &json!({"type":"link"}))?;
-        let empty = Entry::empty(link.path.clone(), Kind::Symlink);
+        // Smack labels are all that a link can have and lack.
+        let mut empty = Entry::empty(link.path.clone(), Kind::Symlink);
+        let labels = [Label::SmackExec, Label::SmackMmap];
+        empty.security.labels = labels.map(|label| (label, None)).into();
         assert_eq!(link, empty);
         Ok(())
     }
@@ -380,7 +364,7 @@ mod tests {
             (json!({"project":["a"]}), "invalid project"),
             (json!({"type":"link","project":1}), "project"),
             (json!({"flags":["nodmp"]}), "use append"),
-            (json!({"flags":{"nodump":true}}), "sequence"),
+            (json!({"flags":{"nodump":true}}), "list of words"),
             (json!({"type":"link","flags":["nodump"]}), "flags"),
             (json!({"time":1}), "string"),
             (json!({"xattrs":{"user":"a"}}), "names start with"),

@@ -140,10 +140,8 @@ impl<W: Write> Report<W> {
         let text = match value {
             // Only here can a value hold anything, so show where it ends.
             Value::String(_) if property == "xattrs" => value.to_string(),
-            // A name comes before its number.
-            Value::Array(id) if full && id.len() == 2 => format!("{} ({})", word(&id[0]), id[1]),
-            Value::Array(id) => id.first().map_or_default(word),
-            Value::Object(_) => rule(value),
+            Value::Array(_) => account(value, full),
+            Value::Object(_) => rule(value, full),
             _ => word(value),
         };
         match text.char_indices().nth(LONGEST) {
@@ -184,16 +182,23 @@ fn word(value: &Value) -> String {
         _ => value.to_string(),
     }
 }
+/// A name comes before its number.
+fn account(value: &Value, full: bool) -> String {
+    match value {
+        Value::Array(id) if full && id.len() == 2 => format!("{} ({})", word(&id[0]), id[1]),
+        Value::Array(id) => id.first().map_or_default(word),
+        _ => word(value),
+    }
+}
 /// One rule or set of capabilities: who, then what, then anything unusual.
-fn rule(value: &Value) -> String {
+fn rule(value: &Value, full: bool) -> String {
     let mut parts = vec![];
     let fields = value.as_object().into_iter().flatten();
     let (who, what): (Vec<_>, Vec<_>) =
         fields.partition(|(key, _)| matches!(key.as_str(), "who" | "user" | "group"));
     for (key, id) in who {
-        let id = id.as_array().and_then(|id| id.first()).unwrap_or(id);
         parts.extend((key != "who").then(|| key.clone()));
-        parts.push(word(id));
+        parts.push(account(id, full));
     }
     for (key, value) in what {
         match value {
@@ -236,6 +241,18 @@ mod tests {
         let mut parts = text.split('\u{1b}');
         let first = parts.next().unwrap().to_owned();
         parts.fold(first, |text, part| text + part.split_once('m').unwrap().1)
+    }
+    #[test]
+    fn accounts_in_a_list_show_their_numbers_if_needed() {
+        let list = |id| json!([{"user":["bob",id],"allow":"r--"}, "rw-------"]);
+        let rows = |now| vec![row("a", "perms", "", list(1000), now)];
+        // Both are bob, so only the number says what changed.
+        let text = shown(rows(list(1001)), |_| ());
+        assert!(text.contains("+perms        user bob (1001) r--"), "{text}");
+        let text = shown(rows(json!("rw-------")), |_| ());
+        assert!(text.contains("-perms        user bob r--"), "{text}");
+        let text = shown(rows(json!("rw-------")), |r| r.verbose = true);
+        assert!(text.contains("-perms        user bob (1000) r--"), "{text}");
     }
     #[test]
     fn neighbours_share_equal_changes() {

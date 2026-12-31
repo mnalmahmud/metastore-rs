@@ -7,7 +7,7 @@ use crate::{
     effect::Effect,
     entry::{Entry, Kind},
     fields::Fields,
-    identity::Identity,
+    identity::Role,
     native::Object,
     perms::Perms,
     report::Component,
@@ -135,13 +135,11 @@ pub(crate) fn find(
         let of = effect.component();
         match effect {
             Effect::Owner(_) => {
-                let name = accounts.user_name_checked(obj.meta.uid)?;
-                let id = Identity::observed(obj.meta.uid, name)?;
+                let id = accounts.observed(Role::Owner, obj.meta.uid)?;
                 found.add(of, None, json!(id), json!(e.owner));
             }
             Effect::Group(_) => {
-                let name = accounts.group_name_checked(obj.meta.gid)?;
-                let id = Identity::observed(obj.meta.gid, name)?;
+                let id = accounts.observed(Role::Group, obj.meta.gid)?;
                 found.add(of, None, json!(id), json!(e.group));
             }
             #[cfg(windows)]
@@ -154,8 +152,7 @@ pub(crate) fn find(
                 found.add(of, None, letters(obj.meta.mode), mode.into());
             }
             Effect::Project(before, _) => {
-                let names = crate::project::Projects::of(accounts)?;
-                let id = Identity::observed(*before, names.name(*before).map(Into::into))?;
+                let id = accounts.observed(Role::Project, *before)?;
                 found.add(of, None, json!(id), json!(e.project));
             }
             Effect::Flags(before, after) => {
@@ -205,8 +202,11 @@ pub(crate) fn find(
     };
     let mut bare: Vec<_> = effects.iter().map(Effect::component).collect();
     // Without the live values, nobody knows that they are right.
-    let unread = matches!(live, Some(Err(_)));
-    bare.retain(|of| !found.has(*of) && (unread || !renewed(*of)));
+    let unread = |of| match &live {
+        Some(Ok(live)) => of == Component::Caps && live.unknown.contains(Fields::CAPS),
+        live => live.is_some(),
+    };
+    bare.retain(|of| !found.has(*of) && (unread(*of) || !renewed(*of)));
     for of in bare {
         if !found.has(of) {
             found.rows.push(Difference::new(p, of.label()));

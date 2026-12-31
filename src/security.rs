@@ -69,12 +69,12 @@ pub fn supported(label: Label) -> bool {
 struct CapabilitySet(u64);
 impl Serialize for CapabilitySet {
     fn serialize<S: Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
-        wire::write_names(s, self.0, CAPS)
+        wire::write_names(s, self.0, CAPS.iter().copied())
     }
 }
 impl<'de> Deserialize<'de> for CapabilitySet {
     fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
-        wire::read_names(d, CAPS).map(Self)
+        wire::read_names(d, CAPS.iter().copied()).map(Self)
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -314,6 +314,10 @@ struct CapabilityRoot(u32);
 impl TryFrom<u64> for CapabilityRoot {
     type Error = Unrepresentable;
     fn try_from(id: u64) -> std::result::Result<Self, Self::Error> {
+        // Linux drops such a number again, so it could never be restored.
+        if id == 0 {
+            return Err(Unrepresentable("leave out root 0, it needs no number"));
+        }
         if id >= u32::MAX as u64 {
             return Err(Unrepresentable("unmapped capability root"));
         }
@@ -443,6 +447,11 @@ pub fn capture(
                 notices.push(Notice::Capabilities("native access was denied"));
                 None
             }
+            // Their root user has no number in this user namespace.
+            Err(rustix::io::Errno::OVERFLOW) => {
+                notices.push(Notice::Capabilities("they are for another user namespace"));
+                None
+            }
             Err(err) => return Err(err.into()),
         };
         e.security.capabilities = found;
@@ -531,7 +540,8 @@ mod tests {
         old.extend_from_slice(&0u32.to_le_bytes());
         let current = Capabilities::native(&old)?;
         assert_eq!(current, caps(json!({"permitted":["chown"]})));
-        assert_ne!(current, caps(json!({"permitted":["chown"],"root":0})));
+        assert_ne!(current, caps(json!({"permitted":["chown"],"root":1})));
+        assert!(serde_json::from_value::<Capabilities>(json!({"root":0})).is_err());
         Ok(())
     }
 
@@ -575,7 +585,7 @@ mod tests {
     fn scoped_capabilities_round_trip() -> Result<()> {
         for v in [
             json!({}),
-            json!({"root":0}),
+            json!({"root":1}),
             json!({"permitted":["chown","net_bind_service","wake_alarm"],"inheritable":["audit_read","sys_admin"],"effective":true,"root":100000}),
         ] {
             let bytes = caps(v.clone()).bytes();

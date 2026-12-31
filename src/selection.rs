@@ -1,9 +1,11 @@
 #![forbid(unsafe_code)]
-use crate::{Result, bytes::Name};
+use crate::{Result, bytes::Name, entry::Kind, native};
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use std::{
     collections::{BTreeMap, HashMap},
     ffi::OsStr,
+    fs::File,
+    io::{ErrorKind, Read},
     path::{Path, PathBuf},
 };
 pub fn patterns(lines: &[Name]) -> Result<Gitignore> {
@@ -26,6 +28,7 @@ pub fn ignored(rules: &Gitignore, path: &Path, directory: bool) -> bool {
 #[derive(Default)]
 pub struct Rules {
     shared: Option<Vec<Gitignore>>,
+    top: Option<File>,
     own: HashMap<PathBuf, Option<Gitignore>>,
 }
 #[derive(PartialEq, Eq, Debug, Default, Clone)]
@@ -182,8 +185,38 @@ impl Index {
                 },
             );
         }
+        view.close_sparse_directories(idx.object_hash());
         view.special = view.items.iter().any(|(_, x)| x.sparse || x.excluded);
         Ok(view)
+    }
+    /// Without a sparse index, only the files say that Git left them out. Their
+    /// folders are away as well, if nothing else in them is tracked.
+    fn close_sparse_directories(&mut self, hash: gix::hash::Kind) {
+        fn above(p: &Path) -> impl Iterator<Item = &Path> {
+            p.ancestors().skip(1).take_while(|q| !q.is_empty())
+        }
+        let mut away = std::collections::HashSet::new();
+        for (p, _) in self.items.iter().filter(|(_, e)| e.sparse && !e.excluded) {
+            away.extend(above(p).map(Path::to_owned));
+        }
+        if away.is_empty() {
+            return;
+        }
+        let present = self.items.iter().filter(|(_, e)| !e.sparse);
+        for p in present.map(|(p, _)| p).chain(self.conflicts()) {
+            for q in above(p) {
+                away.remove(q);
+            }
+        }
+        for p in away {
+            let entry = Entry {
+                sparse: true,
+                excluded: false,
+                mode: 0o040000,
+                id: gix::ObjectId::null(hash),
+            };
+            self.items.insert(p, entry);
+        }
     }
     fn expand(&mut self, repo: &gix::Repository, base: &Path, id: gix::ObjectId) -> Result<()> {
         // Git ends these names with a slash.
@@ -249,16 +282,20 @@ impl Index {
             let exclude = self.common.join("info/exclude");
             let mut shared = vec![];
             for source in self.global.iter().chain([&exclude]) {
-                shared.extend(load_rules(&self.root, source, true)?);
+                shared.extend(shared_rules(&self.root, source)?);
             }
             cache.shared = Some(shared);
         }
-        let mut parent = self.root.clone();
+        if cache.top.is_none() {
+            cache.top = Some(native::open_directory(&self.root)?);
+        }
+        let top = cache.top.as_ref().expect("just opened");
+        let mut parent = PathBuf::new();
         let path = self.prefix.join(p);
         let mut parents = vec![];
         for component in path.components() {
             if !cache.own.contains_key(&parent) {
-                let rules = load_rules(&parent, &parent.join(".gitignore"), false)?;
+                let rules = own_rules(top, &self.root, &parent)?;
                 cache.own.insert(parent.clone(), rules);
             }
             parents.push(parent.clone());
@@ -266,7 +303,7 @@ impl Index {
             // Git does not descend into an ignored parent to read negations.
             let own = parents.iter().rev().filter_map(|q| cache.own[q].as_ref());
             for matcher in own.chain(cache.shared.iter().flatten().rev()) {
-                let matched = matcher.matched(&parent, true);
+                let matched = matcher.matched(self.root.join(&parent), true);
                 if matched.is_ignore() {
                     return Ok(true);
                 }
@@ -274,7 +311,11 @@ impl Index {
                     break;
                 }
             }
-            if parent.join(".git").symlink_metadata().is_ok() {
+            let git = Path::new(".git");
+            if native::parent(top, &parent.join(git))
+                .and_then(|dir| native::evidence_at(&dir, git))
+                .is_ok()
+            {
                 return Ok(true);
             }
         }
@@ -344,21 +385,41 @@ impl Index {
     }
 }
 
-// Git follows links to its own exclude files but not to .gitignore.
-fn load_rules(root: &Path, source: &Path, follow: bool) -> Result<Option<Gitignore>> {
-    match if follow {
-        source.metadata()
-    } else {
-        source.symlink_metadata()
-    } {
+/// Git follows links to its own exclude files, but not to `.gitignore`.
+fn shared_rules(root: &Path, source: &Path) -> Result<Option<Gitignore>> {
+    match source.metadata() {
         Ok(m) if !m.is_file() => return Ok(None),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.into()),
         _ => (),
     }
     let mut b = GitignoreBuilder::new(root);
     if let Some(err) = b.add(source) {
         return Err(err.into());
+    }
+    Ok(Some(b.build()?))
+}
+/// The rules of one folder, read through handles, as somebody can put a link or a
+/// pipe in place of a folder or a file at any time.
+fn own_rules(top: &File, root: &Path, folder: &Path) -> Result<Option<Gitignore>> {
+    let name = Path::new(".gitignore");
+    let look = |dir: File| Ok((native::evidence_at(&dir, name)?.kind, dir));
+    let dir = match native::parent(top, &folder.join(name)).and_then(look) {
+        Ok((kind, dir)) if Kind::from_mode(kind).is_ok_and(|kind| kind == Kind::File) => dir,
+        Ok(_) => return Ok(None),
+        Err(e) if e.kind() == ErrorKind::NotFound || native::met_link(&e) => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let Some(mut file) = native::open_regular(&dir, name, false)? else {
+        return Ok(None);
+    };
+    let mut text = String::new();
+    let source = root.join(folder).join(name);
+    let failed = |err: &dyn std::fmt::Display| format!("{}: {err}", source.display());
+    file.read_to_string(&mut text).map_err(|e| failed(&e))?;
+    let mut b = GitignoreBuilder::new(root.join(folder));
+    for line in text.strip_prefix('\u{feff}').unwrap_or(&text).lines() {
+        b.add_line(Some(source.clone()), line)?;
     }
     Ok(Some(b.build()?))
 }

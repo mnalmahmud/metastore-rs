@@ -240,6 +240,7 @@ fn invalid_headers_are_refused() {
         "MeTaSt00r3\0\0\0\0\0\0\0\0", // of the older program in C
         r#"{"git":true}"#,
         r#"{"metastore":2}"#,
+        "[1]",
         r#"{"metastore":1,"fields":["mode"]}"#,
         r#"{"metastore":1,"paths":[]}"#,
         r#"{"metastore":1,"paths":["../a"]}"#,
@@ -764,7 +765,7 @@ fn paths_limit_diff_and_apply() {
     let out = t.run(1, &["diff", "a-b", "./a/"]).stdout;
     assert_eq!(
         String::from_utf8(out).unwrap(),
-        "a-b/file\na/file\n-perms        rw-------\n+perms        rw-r--r--\na/extra/\n+dir\n"
+        "a/file\na-b/file\n-perms        rw-------\n+perms        rw-r--r--\na/extra/\n+dir\n"
     );
     t.run(0, &["restore", "--prune", "a"]);
     assert_eq!(t.mode("a/file"), 0o600);
@@ -785,7 +786,9 @@ fn accounts_of_another_system_replace_the_local_ones() {
         "etc/passwd",
         format!("  # note\n+::::::\nelsewhere:x:{uid}:{gid}::/:\nsecond:x:{uid}:0::/:\n"),
     );
-    write(&t, "etc/group", format!("team:x:{gid}\r\n"));
+    // macOS has such numbers. The second one means that nothing changes.
+    let odd = "nobody:*:-2:\nnogroup:*:-1:\n";
+    write(&t, "etc/group", format!("{odd}team:x:{gid}\r\n"));
     t.run(0, &["save", "--accounts", "etc", "item"]);
     let saved = t.entry("item");
     assert_eq!(saved["owner"], json!(["elsewhere", uid]));
@@ -797,7 +800,7 @@ fn accounts_of_another_system_replace_the_local_ones() {
     let text = String::from_utf8(out).unwrap();
     let owner = format!("-owner        elsewhere\n+owner        {uid}\n");
     assert!(text.contains(&owner), "{text}");
-    for broken in ["elsewhere:x\n", "elsewhere:x:-1:\n", ":x:1:\n"] {
+    for broken in ["elsewhere:x\n", "elsewhere:x:4294967296:\n", ":x:1:\n"] {
         write(&t, "etc/group", broken);
         t.run(1, &["restore", "--accounts", "etc"]);
     }
@@ -867,18 +870,9 @@ fn windows_accounts_give_nobody_access_here() {
     );
     t.chmod("item", 0o640);
     t.record("", &[&row]);
-    let saved = t.snapshot();
-    // The others have no such list and only take the last part.
-    let lists = cfg!(any(target_os = "linux", target_os = "freebsd"));
-    let (code, message) = if lists {
-        (1, "item: perms: this system has no such")
-    } else {
-        (0, "perms: simplified to")
-    };
-    let text = stderr(&t.run(code, &["restore"]));
-    assert!(text.contains(message), "{text}");
-    assert_eq!(t.mode("item") & 0o027, 0, "{text}");
-    assert_eq!(t.snapshot(), saved);
+    let text = stderr(&t.run(2, &["restore"]));
+    assert!(text.contains("belong in windows_perms"), "{text}");
+    assert_eq!(t.mode("item"), 0o640);
 }
 
 #[test]
@@ -946,7 +940,7 @@ fn nothing_is_said_twice_or_left_empty() {
         ),
         (
             "",
-            r#""perms":[{"who":"everyone","log":["read"],"on":[]},"rw-------"]"#,
+            r#""perms":[{"who":"everyone","log":["read"],"on":["failure","failure"]},"rw-------"]"#,
         ),
         (
             "",
@@ -959,6 +953,40 @@ fn nothing_is_said_twice_or_left_empty() {
     ] {
         t.record(settings, &[&row(rest)]);
         t.run(2, &["dump"]);
+    }
+}
+#[test]
+fn hard_links_keep_their_names_where_case_does_not_count() {
+    let t = Tree::new();
+    t.file("Foo", 0o600);
+    if !t.path("foo").exists() {
+        return;
+    }
+    fs::hard_link(t.path("Foo"), t.path("Bar")).unwrap();
+    let row = |name: &str| format!(r#"{{"path":"{name}","type":"file","perms":"rw-r-----"}}"#);
+    let names = || {
+        let text = t.snapshot();
+        let rows = text.lines().skip(1);
+        let name = |row| serde_json::from_str::<serde_json::Value>(row).unwrap()["path"].clone();
+        rows.map(name).collect::<Vec<_>>()
+    };
+    t.record("", &[&row("foo")]);
+    t.run(0, &["save"]);
+    assert_eq!(names(), [".", "Bar", "foo", "item"]);
+    t.record("", &[&row("bar"), &row("foo")]);
+    t.run(0, &["restore"]);
+    assert_eq!(t.mode("Foo"), 0o640);
+    t.run(0, &["save"]);
+    assert_eq!(names(), [".", "bar", "foo", "item"]);
+    // These two are one file here.
+    t.record("", &[&row("Foo"), &row("foo")]);
+    assert!(stderr(&t.run(1, &["save"])).contains("spelling collision"));
+    // The same letter as one character and as two.
+    fs::hard_link(t.path("Foo"), t.path("\u{e9}")).unwrap();
+    if t.path("e\u{301}").exists() {
+        t.record("", &[&row("bar"), &row("e\u{301}")]);
+        t.run(0, &["save"]);
+        assert_eq!(names(), [".", "Foo", "bar", "e\u{301}", "item"]);
     }
 }
 #[test]
@@ -1503,7 +1531,7 @@ fn rooted_paths_can_exceed_one_syscall_without_following_links() {
     t.run(1, &["dump", path.join("link/leaf").to_str().unwrap()]);
 }
 #[test]
-fn comparisons_merge_missing_and_present_names_in_byte_order() {
+fn missing_and_present_names_come_in_the_order_of_the_snapshot() {
     let t = Tree::new();
     let root = t.0.path();
     fs::create_dir(root.join("a")).unwrap();
@@ -1524,8 +1552,8 @@ fn comparisons_merge_missing_and_present_names_in_byte_order() {
         (row["path"].clone(), row["property"].clone())
     });
     let expected: [(serde_json::Value, serde_json::Value); 4] = [
-        ("a-b".into(), "missing".into()),
         ("a/b".into(), "perms".into()),
+        ("a-b".into(), "missing".into()),
         ("z".into(), "missing".into()),
         ("item".into(), "unrecorded".into()),
     ];
@@ -2106,4 +2134,66 @@ fn overlapping_group_upper_bound_round_trips() {
     t.run(0, &["save"]);
     let saved = t.entry("item");
     assert_eq!(saved["perms"], source);
+}
+
+#[test]
+fn a_folder_opened_for_this_run_keeps_its_closed_mode() {
+    let t = Tree::new();
+    fs::create_dir(t.path("d")).unwrap();
+    // Nobody here is this group, so the rules leave the mode as it is.
+    let rules = r#"[{"group":["BUILTIN\\Administrators","S-1-5-32-544"],"allow":["all"]}]"#;
+    let line = format!(r#"{{"path":"d","type":"dir","windows_perms":{rules}}}"#);
+    t.record(r#","fields":["perms"]"#, &[&line]);
+    t.chmod("d", 0);
+    t.run(0, &["restore"]);
+    let mode = t.mode("d");
+    t.chmod("d", 0o700);
+    assert_eq!(mode, 0);
+}
+#[test]
+fn hard_links_in_a_folder_that_cannot_be_listed() {
+    let t = Tree::new();
+    fs::create_dir(t.path("d")).unwrap();
+    t.file("d/one", 0o644);
+    fs::hard_link(t.path("d/one"), t.path("d/two")).unwrap();
+    let header = "{\"metastore\":1,\"fields\":[\"perms\"]}\n";
+    write(&t, ".metadata", header);
+    t.run(0, &["save"]);
+    for (args, code) in [(["diff"], 1), (["save"], 0)] {
+        // These can only look into a folder that they may list.
+        if cfg!(any(target_os = "openbsd", target_os = "dragonfly")) && args == ["diff"] {
+            continue;
+        }
+        t.chmod("d", 0o111);
+        let out = t.command(EXE).args(args).output().unwrap();
+        t.chmod("d", 0o755);
+        assert_eq!(out.status.code(), Some(code), "{args:?} {}", stderr(&out));
+        assert!(!stderr(&out).contains("error"), "{}", stderr(&out));
+    }
+    assert_eq!(paths(&t), [".", "d", "d/one", "d/two", "item"]);
+}
+#[test]
+fn prune_goes_on_past_a_folder_that_cannot_be_opened() {
+    let t = Tree::new();
+    t.run(0, &["save"]);
+    fs::create_dir(t.path("a")).unwrap();
+    fs::create_dir(t.path("b")).unwrap();
+    // `restore` does not touch a setuid folder to look into it.
+    t.chmod("a", 0o4000);
+    let refused = fs::read_dir(t.path("a")).is_err();
+    let out = t
+        .command(EXE)
+        .args(["restore", "--prune"])
+        .output()
+        .unwrap();
+    if refused {
+        t.chmod("a", 0o700);
+        assert!(
+            stderr(&out).contains("a: permission denied"),
+            "{}",
+            stderr(&out)
+        );
+        assert_eq!(out.status.code(), Some(1));
+    }
+    assert!(!t.path("b").exists());
 }

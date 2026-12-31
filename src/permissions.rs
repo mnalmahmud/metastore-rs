@@ -6,7 +6,7 @@ use crate::{
     accounts::SystemAccounts,
     effect::Effect,
     entry::Kind,
-    identity::{Identity, resolve},
+    identity::{Identity, Role, resolve},
     native::Object,
     plan::{Identities, Standing},
     policy::{Classes, Grant, Permissions, Special, Subject},
@@ -52,20 +52,17 @@ pub fn decode_acl(buf: &[u8], live: Option<&SystemAccounts>) -> Result<Classes> 
                 }
                 // Binary records carry literal IDs. Only live observations
                 // may associate them with local account names.
-                let n = match live {
-                    Some(a) if tag == 2 => {
-                        crate::identity::Class::User.check_observation(id)?;
-                        a.user_name_checked(id)?
-                    }
+                let role = if tag == 2 { Role::Owner } else { Role::Group };
+                let id = match live {
                     Some(a) => {
-                        crate::identity::Class::Group.check_observation(id)?;
-                        a.group_name_checked(id)?
+                        role.check_observation(id)?;
+                        a.observed(role, id)?
                     }
-                    None => None,
+                    None => Identity::Id(id),
                 };
                 grants.push(Grant {
                     group: tag == 8,
-                    id: Identity::observed(id, n)?,
+                    id,
                     allow: perm,
                 });
             }
@@ -178,10 +175,8 @@ impl ClassPolicy {
     }
     fn restricted_plan(&self, obj: &Object, live: u32) -> Result<Vec<Effect>> {
         let mut ops = Vec::new();
-        if let Some(acl) = &self.default
-            && !acl.depends_on_group()
-        {
-            let desired = Some(acl.encode());
+        if obj.meta.is_dir() && !self.default.as_ref().is_some_and(|v| v.depends_on_group()) {
+            let desired = self.default.as_ref().map(|acl| acl.encode());
             if obj.acl(DEFAULT)? != desired {
                 ops.push(Effect::Acl(DEFAULT, desired));
             }
@@ -207,10 +202,13 @@ impl ClassPolicy {
                 ops.push(Effect::Acl(DEFAULT, default));
             }
         }
-        let desired = self.access.mask.map(|_| self.access.encode());
-        let changed = obj.acl(ACCESS)? != desired;
+        let list = self.access.encode();
+        let desired = self.access.mask.map(|_| &list);
+        let changed = obj.acl(ACCESS)?.as_ref() != desired;
         if changed {
-            ops.push(Effect::Acl(ACCESS, desired));
+            // Also when the list goes away: one without a mask becomes the mode in the
+            // same step. Else the old mask would be the rights of the group.
+            ops.push(Effect::Acl(ACCESS, Some(list)));
         }
         let mode = self.access.stat_mode();
         if mode != live & 0o7777 || changed {
@@ -218,10 +216,6 @@ impl ClassPolicy {
         }
         Ok(ops)
     }
-}
-#[cfg(target_os = "freebsd")]
-pub fn encode_acl(classes: &Classes, a: &SystemAccounts) -> Result<Vec<u8>> {
-    Ok(ClassAcl::read(classes, 0, a)?.encode())
 }
 pub fn equivalent(left: &Permissions, right: &Permissions, a: &SystemAccounts) -> Result<bool> {
     Ok(left == right || ClassPolicy::read(left, a)? == ClassPolicy::read(right, a)?)
@@ -330,7 +324,7 @@ impl<'a> Policy<'a> {
         {
             effects.push(self.reinstall(managed, live));
         }
-        if obj.meta.is_file() {
+        if obj.meta.is_file() || obj.meta.is_dir() {
             for (bit, name, key, standing) in [
                 (0o4000, "setuid", "owner", ids.owner),
                 (0o2000, "setgid", "group", ids.group),
@@ -338,8 +332,13 @@ impl<'a> Policy<'a> {
                 let reason = match standing {
                     Standing::Established => continue,
                     Standing::Refused => "was not changed",
+                    // A folder runs nothing, but hands its group to new files.
+                    Standing::Unrecorded if obj.meta.is_dir() => continue,
                     Standing::Unrecorded => "is not saved",
                 };
+                if obj.meta.is_dir() && bit != 0o2000 {
+                    continue;
+                }
                 let mut stripped = false;
                 for bits in effects.iter_mut().filter_map(Effect::special_bits) {
                     stripped |= *bits & bit != 0;
@@ -360,6 +359,19 @@ impl<'a> Policy<'a> {
             if nothing && !reown {
                 effects.clear();
             }
+        }
+        // A list can open a file that is still setuid, and on macOS taking rules
+        // away can open one whose mode is still the old one.
+        let bits = if cfg!(target_os = "macos") {
+            0o7777
+        } else {
+            0o7000
+        };
+        if effects.iter().any(|e| matches!(e, Effect::Rules(_)))
+            && let Some(&mut mode) = effects.iter_mut().find_map(Effect::special_bits)
+            && live & !mode & bits != 0
+        {
+            effects.push(Effect::Narrow(mode));
         }
         Ok(Access { effects, withheld })
     }
@@ -388,8 +400,9 @@ pub fn access_only(policy: &Permissions) -> Option<Permissions> {
     })
 }
 
+/// Keep the recorded audit rules unless others were seen.
 fn with_audit(mut access: Permissions, source: &Permissions) -> Permissions {
-    if source.audit.is_some() {
+    if access.audit.is_none() {
         access.audit.clone_from(&source.audit);
     }
     access
@@ -411,11 +424,12 @@ pub fn merge_intent(
                     Ok(v.clone())
                 }
             };
-            if !equivalent(&native(&a)?, &native(&b)?, accounts)? {
+            let both = native(&a)?;
+            if !equivalent(&both, &native(&b)?, accounts)? {
                 return Err("incompatible access requirements".into());
             }
-            // Keep a source rule set for reporting the chosen projection.
-            if a.access.is_some() { a } else { b }
+            // Not the rules of one side, which can allow more than the other.
+            both
         }
         (Some(a), _) | (_, Some(a)) => a,
         _ => Permissions::default(),
@@ -520,7 +534,8 @@ fn reconcile_for(
             return Err(Incomparable.into());
         }
         if equivalent(&access, observed, accounts)? {
-            return Ok(original.clone());
+            let audit = observed.audit.clone();
+            return Ok(with_audit(Permissions { audit, ..access }, original));
         }
     }
     Ok(with_audit(observed.clone(), original))
@@ -554,6 +569,62 @@ mod tests {
                 }
             }
         }
+        Ok(())
+    }
+    #[test]
+    #[cfg(unix)]
+    fn edited_audit_rules_are_saved_beside_a_mode() -> Result<()> {
+        use crate::perms::sample::unix;
+        use serde_json::json;
+        let log =
+            |who: &str| unix(json!([{"who":who,"log":["read"],"on":["failure"]}, "rw-r--r--"]));
+        let (old, new) = (log("everyone"), log("owner"));
+        let accounts = SystemAccounts::default();
+        assert_eq!(reconcile(&old, &new, Kind::File, &accounts)?, new);
+        // None at all can also mean that they cannot be seen.
+        let plain = unix(json!("rw-r--r--"));
+        assert_eq!(reconcile(&old, &plain, Kind::File, &accounts)?, old);
+        Ok(())
+    }
+    #[test]
+    fn hard_links_never_get_the_rules_of_only_one_line() -> Result<()> {
+        use crate::perms::sample::unix;
+        use serde_json::json;
+        let read = json!([{"who":"everyone","allow":["read","write_perms","set_owner"]}]);
+        let (rules, mode) = (unix(read), unix(json!("r--r--r--")));
+        let accounts = SystemAccounts::default();
+        for (left, right) in [(&rules, &mode), (&mode, &rules)] {
+            let merged = merge_intent(left, right, Kind::File, false, &accounts)?;
+            assert_eq!(merged, mode);
+        }
+        Ok(())
+    }
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_list_that_goes_away_opens_nothing_on_the_way() -> Result<()> {
+        use crate::native::put_attribute;
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("item");
+        let f = std::fs::File::create(&path)?;
+        // A group without rights, below a mask that lets a named user in.
+        let live = ClassAcl {
+            base: 0o600,
+            mask: Some(7),
+            grants: [(Grantee::User(65534), 7)].into(),
+        };
+        if put_attribute(&f, ACCESS, Some(&live.encode())).is_err() {
+            return Ok(());
+        }
+        let root = crate::native::open_directory(dir.path())?;
+        let mode = || Object::inspect(&root, "item".as_ref()).map(|o| o.meta.mode & 0o777);
+        assert_eq!(mode()?, 0o670);
+        let obj = Object::inspect(&root, "item".as_ref())?;
+        let policy = ClassPolicy::read(&Permissions::from_mode(0o600), &Default::default())?;
+        for effect in policy.plan(&obj, 0o670)? {
+            effect.apply(&obj)?;
+            assert_eq!(mode()?, 0o600);
+        }
+        assert_eq!(obj.acl(ACCESS)?, None);
         Ok(())
     }
     fn acl(ids: &[u32]) -> Vec<u8> {

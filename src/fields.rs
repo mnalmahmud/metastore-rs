@@ -65,12 +65,29 @@ wire::names!(
         USER_NODELETE = "flags.user_nodelete",
     }
 );
+/// The flags of a line, without the `flags.` that they have among the fields.
+pub mod flags {
+    use super::*;
+    use serde::{Deserializer, Serializer, de::Error};
+    fn names() -> impl Iterator<Item = wire::Bit> + Clone {
+        Fields::flags().map(|(name, flag)| (name, flag.0))
+    }
+    pub fn serialize<S: Serializer>(on: &Fields, s: S) -> Result<S::Ok, S::Error> {
+        wire::write_names(s, on.0, names())
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Fields, D::Error> {
+        match wire::read_names(d, names())? {
+            0 => Err(D::Error::custom("empty value")),
+            bits => Ok(Fields(bits)),
+        }
+    }
+}
 impl Fields {
     pub fn new(fields: &[Self]) -> Self {
         fields.iter().fold(Self::default(), |all, f| all.or(*f))
     }
     /// Every flag by its own name.
-    pub fn flags() -> impl Iterator<Item = (&'static str, Self)> {
+    pub fn flags() -> impl Iterator<Item = (&'static str, Self)> + Clone {
         let names = Self::NAMES.iter();
         names.filter_map(|(name, bit)| Some((name.strip_prefix("flags.")?, Self(*bit))))
     }
@@ -80,6 +97,19 @@ impl Fields {
             Fields::flags().fold(Fields::default(), |all, (_, flag)| all.or(flag))
         });
         *ALL
+    }
+    /// The flags that this kind can have. Some are only for folders.
+    pub fn flags_of(kind: Kind) -> Self {
+        const FOLDERS: [Fields; 5] = [
+            Fields::CASEFOLD,
+            Fields::DIRSYNC,
+            Fields::OPAQUE,
+            Fields::PROJECT_INHERIT,
+            Fields::TOPDIR,
+        ];
+        let mut out = Self::all_flags();
+        out.set(Self::new(&FOLDERS), kind == Kind::Dir);
+        out
     }
     /// What the first save always lists, whatever it finds.
     pub fn usual(git: bool) -> Self {
@@ -135,7 +165,9 @@ impl Fields {
         if e.kind.regular() {
             out.set(Self::PROJECT, e.project.is_none());
             out.set(Self::WINDOWS_PERMS, e.windows.is_none());
-            out.set(Self::FLAGS, !e.flags.known().intersects(self));
+            // Another system or filesystem may know some of them.
+            let unknown = self.and(Self::flags_of(e.kind)).without(e.flags.known());
+            out.set(Self::FLAGS, !unknown.is_empty());
         }
         out.and(self.readable())
     }
@@ -146,6 +178,10 @@ impl Fields {
         // Without rules for Windows, those of Unix are converted.
         if e.permissions.is_some() {
             gaps.set(Self::WINDOWS_PERMS, false);
+        }
+        // The first save looks for the flags of every system.
+        if !e.flags.known().is_empty() {
+            gaps.set(Self::FLAGS, false);
         }
         e.unknown = e.unknown.or(gaps);
     }
@@ -274,5 +310,18 @@ mod tests {
             Fields::default()
         );
         Ok(())
+    }
+    #[test]
+    fn one_known_flag_does_not_stand_for_the_others() {
+        let fields = Fields::new(&[Fields::NODUMP, Fields::IMMUTABLE, Fields::TOPDIR]);
+        let mut e = Entry::new("a".as_ref(), Kind::File).unwrap();
+        e.flags = Flags::new(Fields::NODUMP, Fields::NODUMP);
+        assert!(fields.missing(&e).contains(Fields::FLAGS));
+        // Only folders have the last one.
+        e.flags = Flags::new(
+            Fields::new(&[Fields::NODUMP, Fields::IMMUTABLE]),
+            Fields::NODUMP,
+        );
+        assert!(!fields.missing(&e).contains(Fields::FLAGS));
     }
 }

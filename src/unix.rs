@@ -23,7 +23,8 @@ pub fn identity(m: &Metadata) -> (u64, u64) {
     (m.dev(), m.ino())
 }
 pub fn open_directory(path: &Path) -> io::Result<File> {
-    File::open(path)
+    let flags = OFlags::DIRECTORY | OFlags::RDONLY | OFlags::CLOEXEC;
+    Ok(fs::open(path, flags, Mode::empty())?.into())
 }
 /// Make a new file that only its owner can use.
 pub fn create_file(dir: &File, name: &Path) -> io::Result<File> {

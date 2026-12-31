@@ -55,11 +55,15 @@ impl Traversal {
                     }
                     let start = stack.last().map_or_default(|f| f.children.end);
                     if self.temporary {
-                        obj.prepare()?;
+                        // What stays closed is reported below.
+                        let _ = obj.prepare();
                     }
-                    let children = match obj.access() {
-                        Ok(dir) => {
-                            let range = self.list(dir, start, dirs_only)?;
+                    // Windows can also refuse only when it comes to the list.
+                    let listed = obj
+                        .access()
+                        .and_then(|dir| Ok((dir, self.list(dir, start, dirs_only)?)));
+                    let children = match listed {
+                        Ok((dir, range)) => {
                             if range.is_empty() {
                                 range
                             } else {

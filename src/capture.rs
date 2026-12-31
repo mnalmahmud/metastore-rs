@@ -6,7 +6,7 @@ use crate::{
     attributes::Space,
     entry::{Entry, Kind},
     fields::Fields,
-    identity::{Class, Identity, Role},
+    identity::Role,
     inspection::Notice,
     native::Object,
     permissions::{ACCESS, DEFAULT, decode_acl},
@@ -29,13 +29,11 @@ pub fn capture(
     let mut e = Entry::new(p, Kind::from_mode(m.mode)?)?;
     // Windows has no such numbers. Its owner goes into `windows_owner`.
     let numbered = cfg!(unix);
-    if numbered && fields.records(Role::Owner, m.is_file(), m.mode) {
-        Class::User.check_observation(m.uid)?;
-        e.owner = Some(Identity::observed(m.uid, a.user_name_checked(m.uid)?)?);
-    }
-    if numbered && fields.records(Role::Group, m.is_file(), m.mode) {
-        Class::Group.check_observation(m.gid)?;
-        e.group = Some(Identity::observed(m.gid, a.group_name_checked(m.gid)?)?);
+    for (role, id) in [(Role::Owner, m.uid), (Role::Group, m.gid)] {
+        if numbered && fields.records(role, m.is_file(), m.mode) {
+            role.check_observation(id)?;
+            *e.identity_mut(role) = Some(a.observed(role, id)?);
+        }
     }
     if numbered && (!m.is_symlink() || cfg!(any(target_os = "freebsd", target_os = "macos"))) {
         e.permissions = Some(Permissions::from_mode(m.mode));
@@ -88,12 +86,13 @@ pub fn capture(
                 }
                 Err(err) => return Err(err),
             };
-            // Keep what cannot be seen now, and only then say so.
-            if let Some(why) = why
-                && history.kind(p) == Some(e.kind)
-            {
-                policy.audit = history.load(p)?.windows.and_then(|v| v.audit);
-                if policy.audit.is_some() {
+            // Keep what cannot be seen now, and only then say so. Rules that are there
+            // but cannot be saved are always worth a word.
+            if let Some(why) = why {
+                if history.kind(p) == Some(e.kind) {
+                    policy.audit = history.load(p)?.windows.and_then(|v| v.audit);
+                }
+                if policy.audit.is_some() || matches!(why, Notice::Rules(..)) {
                     notices.push(why);
                 }
             }

@@ -163,7 +163,7 @@ fn a_commit_names_the_way_out_only_if_the_metadata_differs() {
     let mut r = Repo::new();
     for (status, expected) in [("1", true), ("2", false), ("127", false)] {
         r.env.push(("DIFF_STATUS", status.into()));
-        let hook = format!("{ROOT}/examples/hooks/pre-commit 2>&1");
+        let hook = format!("'{ROOT}/examples/hooks/pre-commit' 2>&1");
         let shown = r.call(1, "sh", &["-c", &hook], "");
         assert_eq!(shown.contains("METASTORE_KEEP=1"), expected, "{shown}");
     }
@@ -277,6 +277,14 @@ fn the_program_installs_the_hooks_and_replaces_none() {
         r.tree.chmod(".git/hooks/pre-commit", 0o644);
     }
     r.tree.run(0, &["install-hooks"]);
+    // A link leads to a file of somebody else.
+    let mine = r.tree.path("mine");
+    fs::rename(hooks.join("pre-commit"), &mine).unwrap();
+    r.tree.chmod("mine", 0o644);
+    std::os::unix::fs::symlink(&mine, hooks.join("pre-commit")).unwrap();
+    r.tree.run(0, &["install-hooks"]);
+    assert_eq!(r.tree.mode("mine"), 0o644);
+    r.tree.chmod("mine", 0o755);
     for example in fs::read_dir(format!("{ROOT}/examples/hooks")).unwrap() {
         let example = example.unwrap();
         let installed = fs::read(hooks.join(example.file_name())).unwrap();

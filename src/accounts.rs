@@ -6,7 +6,13 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use crate::{bytes::RawBytes, native};
+use crate::{
+    Result,
+    bytes::RawBytes,
+    identity::{Identity, Role},
+    native,
+    project::Projects,
+};
 
 /// Accounts of another system, read from its files. The first line for a name
 /// or a number counts, as in the C library.
@@ -31,10 +37,16 @@ impl Database {
             let mut fields = line.split(|&b| b == b':');
             let name = fields.next().unwrap_or_default();
             let id = fields.nth(1).and_then(|id| str::from_utf8(id).ok());
-            let id = id.and_then(|id| id.parse::<u32>().ok());
+            // macOS writes the last numbers as negative ones.
+            let negative = |id: &str| Some(id.parse::<i32>().ok()?.cast_unsigned());
+            let id = id.and_then(|id| id.parse().ok().or_else(|| negative(id)));
             let (false, Some(id)) = (name.is_empty() || name.contains(&0), id) else {
                 return Err(failed(&format_args!("invalid line {}", n + 1)));
             };
+            // To the kernel, this number means "no change".
+            if id == u32::MAX {
+                continue;
+            }
             names.entry(id).or_insert_with(|| RawBytes::from(name));
             ids.entry(name.to_vec()).or_insert(id);
         }
@@ -45,6 +57,14 @@ struct Files {
     dir: PathBuf,
     users: Database,
     groups: Database,
+}
+impl Files {
+    fn of(&self, role: Role) -> &Database {
+        match role {
+            Role::Owner => &self.users,
+            _ => &self.groups,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -61,7 +81,7 @@ pub struct SystemAccounts {
     sid_names: Mutex<Cache<String, Option<(String, bool)>>>,
     #[cfg(windows)]
     sids: Mutex<Cache<String, Option<String>>>,
-    pub projects: std::sync::OnceLock<std::result::Result<crate::project::Projects, String>>,
+    pub projects: std::sync::OnceLock<std::result::Result<Projects, String>>,
 }
 
 type Cache<K, V> = HashMap<K, V>;
@@ -109,36 +129,35 @@ impl SystemAccounts {
         self.files.as_ref().map_or(Path::new("/etc"), |f| &f.dir)
     }
 
-    pub fn user_name_checked(&self, uid: u32) -> io::Result<Option<RawBytes>> {
-        if let Some(files) = &self.files {
-            return Ok(files.users.names.get(&uid).cloned());
+    pub fn name(&self, role: Role, id: u32) -> Result<Option<RawBytes>> {
+        if role == Role::Project {
+            return Ok(Projects::of(self)?.name(id).map(Into::into));
         }
-        cached(&self.user_names, uid, |&uid| native::user_name(uid))
+        if let Some(files) = &self.files {
+            return Ok(files.of(role).names.get(&id).cloned());
+        }
+        let (cache, find): (_, fn(_) -> _) = match role {
+            Role::Owner => (&self.user_names, native::user_name),
+            _ => (&self.group_names, native::group_name),
+        };
+        Ok(cached(cache, id, |id| find(*id))?)
     }
-
-    pub fn group_name_checked(&self, gid: u32) -> io::Result<Option<RawBytes>> {
-        if let Some(files) = &self.files {
-            return Ok(files.groups.names.get(&gid).cloned());
+    pub fn id(&self, role: Role, name: &[u8]) -> Result<Option<u32>> {
+        if role == Role::Project {
+            return Ok(Projects::of(self)?.id(name));
         }
-        cached(&self.group_names, gid, |&gid| native::group_name(gid))
+        if let Some(files) = &self.files {
+            return Ok(files.of(role).ids.get(name).copied());
+        }
+        let (cache, find): (_, fn(&[u8]) -> _) = match role {
+            Role::Owner => (&self.user_ids, native::user_id),
+            _ => (&self.group_ids, native::group_id),
+        };
+        Ok(cached(cache, name.to_vec(), |name| find(name))?)
     }
-}
-
-impl SystemAccounts {
-    pub fn user_id_checked(&self, name: &[u8]) -> io::Result<Option<u32>> {
-        if let Some(files) = &self.files {
-            return Ok(files.users.ids.get(name).copied());
-        }
-        cached(&self.user_ids, name.to_vec(), |name| native::user_id(name))
-    }
-
-    pub fn group_id_checked(&self, name: &[u8]) -> io::Result<Option<u32>> {
-        if let Some(files) = &self.files {
-            return Ok(files.groups.ids.get(name).copied());
-        }
-        cached(&self.group_ids, name.to_vec(), |name| {
-            native::group_id(name)
-        })
+    /// The number together with its name, if it has one.
+    pub fn observed(&self, role: Role, id: u32) -> Result<Identity> {
+        Identity::observed(id, self.name(role, id)?)
     }
 }
 
@@ -156,6 +175,15 @@ impl SystemAccounts {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn numbers_below_zero_are_large_ones() -> io::Result<()> {
+        let file = tempfile::NamedTempFile::new()?;
+        std::fs::write(&file, "nobody:*:-2:\nnogroup:*:-1:\n")?;
+        let known = Database::read(file.path())?;
+        assert_eq!(known.ids[&b"nobody"[..]], u32::MAX - 1);
+        assert_eq!((known.ids.len(), known.names.len()), (1, 1));
+        Ok(())
+    }
     #[test]
     fn shared_miss_is_resolved_once_and_failure_is_not_absence() -> io::Result<()> {
         use std::sync::atomic::{AtomicUsize, Ordering};

@@ -405,13 +405,7 @@ fn keep_foreign(old: &Entries, tree: &Tree, p: &Path, v: &Entry, e: &mut Entry) 
             &tree.accounts,
         )
     };
-    let same = super::adapt::convert(tree, old, p, v, false).and_then(equal);
-    // They can also come from `restore --permissive`.
-    let wider = || {
-        let wanted = super::adapt::converted(tree, old, p, v, true).ok()?;
-        equal(wanted.map(|(policy, _)| policy)).ok()
-    };
-    match same.map(|same| same || wider() == Some(true)) {
+    match super::adapt::made_from(tree, old, p, v, equal) {
         Ok(true) => e.windows = None,
         Ok(false) => (),
         Err(err) => tree
@@ -432,18 +426,11 @@ fn keep_foreign(old: &Entries, tree: &Tree, p: &Path, v: &Entry, e: &mut Entry) 
         return Ok(());
     };
     if v.permissions.is_none() {
-        let same = |wanted: Permissions| {
-            live.access.is_none()
-                && crate::permissions::equivalent(&wanted, live, &tree.accounts).unwrap_or(false)
+        let same = |wanted: Option<Permissions>| {
+            let equal = |v| crate::permissions::equivalent(v, live, &tree.accounts);
+            Ok(live.access.is_none() && wanted.as_ref().is_some_and(|v| equal(v).unwrap_or(false)))
         };
-        let wanted = super::adapt::convert(tree, old, p, v, false);
-        // They can also come from `restore --permissive`.
-        let wider = || {
-            super::adapt::converted(tree, old, p, v, true)
-                .ok()
-                .flatten()
-        };
-        if wanted.ok().flatten().is_some_and(same) || wider().is_some_and(|(v, _)| same(v)) {
+        if super::adapt::made_from(tree, old, p, v, same).unwrap_or(false) {
             e.permissions = None;
         }
     }
@@ -463,10 +450,10 @@ pub(super) fn reconcile(
 ) -> Result<usize> {
     let mut changed = 0;
     // Retained history follows the current list like everything else.
-    let mut narrowed = 0;
-    let mut recorded = |p: &Path, first: bool| -> Result<crate::entry::Entry> {
+    let narrowed = std::cell::Cell::new(0);
+    let recorded = |p: &Path, first: bool| -> Result<crate::entry::Entry> {
         let mut entry = old.load(p)?;
-        narrowed += usize::from(fields.trim(&mut entry));
+        narrowed.update(|n| n + usize::from(fields.trim(&mut entry)));
         if first {
             fields.mark_gaps(&mut entry);
         }
@@ -494,7 +481,12 @@ pub(super) fn reconcile(
         {
             let dir = old.directory(p);
             if !tree.skip(p, dir) && tree.index.selected(p, dir) {
-                if dir && !tree.eligible_directory(p)? {
+                let eligible = match tree.eligible_directory(p) {
+                    // Nobody can see what it holds, so what was saved stays.
+                    Err(err) if crate::report::denied(err.as_ref()) => true,
+                    result => result?,
+                };
+                if dir && !eligible {
                     return Err(
                         format!("{}: uncertain selection in retained subtree", display(p)).into(),
                     );
@@ -510,11 +502,12 @@ pub(super) fn reconcile(
         if !new.contains_key(p) {
             continue;
         }
+        let before = narrowed.get();
         let v = &recorded(p, false)?;
         let captured = new.load(p)?;
         let e = &mut captured.clone();
         if e.kind != v.kind {
-            changed += 1;
+            changed += usize::from(narrowed.get() == before);
             continue;
         }
         for role in Role::ALL {
@@ -561,7 +554,11 @@ pub(super) fn reconcile(
         // the line may not have said so yet.
         let mut unknown = e.unknown.or(v.unknown);
         if first {
-            unknown = unknown.or(fields.missing(v).without(Fields::WINDOWS_PERMS));
+            let mut gaps = fields.missing(v).without(Fields::WINDOWS_PERMS);
+            if !e.flags.known().is_empty() {
+                gaps.set(Fields::FLAGS, false);
+            }
+            unknown = unknown.or(gaps);
         }
         e.unknown = unknown.and(fields.missing(e));
         if let (Some(original), Some(observed)) = (v.sides().0, e.sides().0) {
@@ -594,12 +591,15 @@ pub(super) fn reconcile(
         }
         // What a line leaves out has more than one form here.
         let settled = |e: &Entry| Line::new(e.clone(), fields).entry(fields);
-        changed += usize::from(e != v && settled(e)? != settled(v)?);
+        let same = narrowed.get() != before || e == v || settled(e)? == settled(v)?;
+        changed += usize::from(!same);
         // The spool only grows, so do not write the same entry twice.
         if *e != captured {
             new.insert(p.to_owned(), e)?;
         }
     }
+    // Those lines change too.
+    let narrowed = narrowed.get();
     if narrowed != 0 {
         crate::report::notice!(
             "warning: {narrowed} {} what `fields` no longer lists",
@@ -612,5 +612,5 @@ pub(super) fn reconcile(
     }
     let added = new.keys().filter(|p| !old.contains_key(p)).count();
     let gone = old.keys().filter(|p| !new.contains_key(p)).count();
-    Ok(added + gone + changed)
+    Ok(added + gone + changed + narrowed)
 }

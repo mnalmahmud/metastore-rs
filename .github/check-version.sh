@@ -4,9 +4,12 @@
 set -eu
 new=${1#v}
 grep -qx "version = \"$new\"" Cargo.toml || { echo "$1 is not the version in Cargo.toml" >&2; exit 1; }
-old=$(git tag --list 'v*' --sort=-v:refname | grep -vxF "$1" | head -n 1)
+old=$(git -c versionsort.suffix=- tag --list 'v*' --sort=-v:refname | grep -vxF "$1" | head -n 1)
 commits=$(git log --format=%B "$old..HEAD")
 old=${old#v}
+# With ~, sort puts 1.0.0-rc.1 before 1.0.0.
+newest=$(printf '%s\n' "$old" "$new" | tr - '~' | sort -V | tail -n 1 | tr '~' -)
+[ "$newest" = "$new" ] || { echo "$new is older than $old" >&2; exit 1; }
 has() { printf '%s\n' "$commits" | grep -E "$1" >/dev/null; }
 too_small() { echo "$new is too small after $old: there is $1" >&2; exit 1; }
 if has '^[a-z]+(\([a-z0-9-]+\))?!: |^BREAKING[ -]CHANGE: '; then

@@ -2,9 +2,12 @@
 #![cfg(unix)]
 mod common;
 use common::Tree;
-use metastore::{ErrorKind, Metastore, Restore};
+use metastore::{ErrorKind, Interrupts, Metastore, Restore};
 use serde_json::json;
-use std::sync::{Arc, Mutex};
+use std::{
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 
 #[test]
 fn library_works_on_any_directory_and_reports_to_its_caller() {
@@ -71,4 +74,36 @@ fn library_works_on_any_directory_and_reports_to_its_caller() {
     assert_eq!(err.kind(), ErrorKind::Invalid);
     m.file = "absent".into();
     assert_eq!(m.dump(&[], vec![]).unwrap_err().kind(), ErrorKind::Failed);
+
+    // So do lines that lose a field, each of them once.
+    m.file = "narrow".into();
+    let header = |fields: &str| format!("{{\"metastore\":1,\"fields\":[{fields}]}}");
+    std::fs::write(t.path("narrow"), header("\"perms\",\"owner\"")).unwrap();
+    m.save(&["other".into()]).unwrap();
+    let text = std::fs::read_to_string(t.path("narrow")).unwrap();
+    let (first, rows) = text.split_once('\n').unwrap();
+    assert!(first.contains("owner") && rows.contains("owner"), "{text}");
+    std::fs::write(t.path("narrow"), header("\"perms\"") + "\n" + rows).unwrap();
+    let saved = m.save(&["other".into()]).unwrap();
+    assert_eq!((saved.entries, saved.changed), (1, 1));
+
+    // A signal ends the running command, but not those after it.
+    m.file = ".metadata".into();
+    let signals = Interrupts::install().unwrap();
+    let me = std::process::id().to_string();
+    let sent = std::process::Command::new("kill")
+        .args(["-TERM", &me])
+        .status();
+    assert!(sent.unwrap().success());
+    // Another thread may be the one that gets it.
+    let end = Instant::now() + Duration::from_secs(10);
+    let err = loop {
+        match m.save(&[]) {
+            Err(err) => break err,
+            Ok(_) => assert!(Instant::now() < end),
+        }
+    };
+    assert_eq!(err.kind(), ErrorKind::Interrupted);
+    drop(signals);
+    m.save(&[]).unwrap();
 }

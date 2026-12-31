@@ -9,10 +9,13 @@ use crate::{
     policy::{Action, Classes, Grant, Inherit, Operations, Permissions, Rule, Special},
 };
 
+/// Delete what others have in a folder, which `w` allows unless it is sticky.
+const DELETE: u8 = 16;
 const READ: u8 = 8;
 const WRITE: u8 = 4;
 const APPEND: u8 = 2;
 const EXECUTE: u8 = 1;
+const REQUESTS: std::ops::Range<u8> = 0..32;
 /// Without rules, everyone who reaches a file may do this, or whoever may read it.
 const ANYONE: Operations = Operations::READ_INFO
     .or(Operations::READ_XATTRS)
@@ -55,10 +58,16 @@ struct AccessRule<'a> {
 }
 
 impl<'a> AccessRule<'a> {
-    fn decode(rows: &'a [Rule], target: Target) -> Result<Vec<Self>> {
-        rows.iter().map(|row| Self::read(row, target)).collect()
+    fn decode(v: &'a Permissions, target: Target) -> Result<Vec<Self>> {
+        let deletes = target == Target::Directory && v.special & 0o1000 == 0;
+        // Rules without a mode beside them are those of FreeBSD, where whoever may
+        // write to a folder may also delete in it.
+        let apart = deletes && v.classes.is_some();
+        let rows = v.access.iter().flat_map(|rules| &rules.rows);
+        rows.map(|row| Self::read(row, target, deletes, apart))
+            .collect()
     }
-    fn read(row: &'a Rule, target: Target) -> Result<Self> {
+    fn read(row: &'a Rule, target: Target, deletes: bool, apart: bool) -> Result<Self> {
         use crate::policy::Subject;
         let selector = match &row.subject {
             Subject::User(id) => Selector::Named(false, id),
@@ -89,6 +98,15 @@ impl<'a> AccessRule<'a> {
                 rest.set(op, false);
             }
         }
+        // What new folders get has no place for this.
+        let known = !deny || apart && row.inherit.is_empty();
+        if deletes && known && rest.contains(Operations::DELETE_CHILD) {
+            bits |= DELETE;
+            rest.set(Operations::DELETE_CHILD, false);
+        }
+        if !apart && bits & WRITE != 0 {
+            bits |= DELETE;
+        }
         // Leaving out what is allowed is restrictive, unlike a denial.
         if !rest.is_empty() && deny {
             return Err("operation outside mode translation".into());
@@ -96,7 +114,7 @@ impl<'a> AccessRule<'a> {
         if target == Target::File && !row.inherit.is_empty() {
             return Err("invalid file rule".into());
         }
-        let below = |target, shift| if has(target) { bits << shift } else { 0 };
+        let below = |target, shift| if has(target) { (bits & 15) << shift } else { 0 };
         Ok(Self {
             selector,
             deny,
@@ -134,12 +152,16 @@ struct Policy<'a> {
 }
 fn class_bits(rwx: u32) -> u8 {
     (if rwx & 4 != 0 { READ } else { 0 })
-        | (if rwx & 2 != 0 { WRITE | APPEND } else { 0 })
+        | (if rwx & 2 != 0 {
+            WRITE | APPEND | DELETE
+        } else {
+            0
+        })
         | (if rwx & 1 != 0 { EXECUTE } else { 0 })
 }
 /// The requests that such a class allows, one bit for each.
-fn covers(mode: u32) -> u16 {
-    (0..16u8)
+fn covers(mode: u32) -> u32 {
+    REQUESTS
         .filter(|r| *r & !class_bits(mode) == 0)
         .fold(0, |set, r| set | (1 << r))
 }
@@ -147,8 +169,8 @@ fn covers(mode: u32) -> u16 {
 // entry. Start with every relevant right, then remove optional rights in
 // a fixed order. Removing rights cannot make an uncovered request pass,
 // so each retained right is necessary even after later removals.
-fn joint_upper(modes: &mut [u32], cases: &[(u64, u16, u16)]) {
-    let mut required = vec![0u16; 1 << modes.len()];
+fn joint_upper(modes: &mut [u32], cases: &[(u64, u32, u32)]) {
+    let mut required = vec![0u32; 1 << modes.len()];
     for &(classes, allowed, _) in cases {
         if classes.count_ones() > 1 {
             required[classes as usize] |= allowed;
@@ -206,8 +228,7 @@ fn joint_upper(modes: &mut [u32], cases: &[(u64, u16, u16)]) {
 impl<'a> Policy<'a> {
     #[cfg(test)]
     fn read(v: &'a Permissions, target: Target) -> Result<Self> {
-        let rows = &v.access.as_ref().ok_or("missing access rules")?.rows;
-        Self::parse(&AccessRule::decode(rows, target)?, v.classes.as_ref())
+        Self::parse(&AccessRule::decode(v, target)?, v.classes.as_ref())
     }
     fn parse(rows: &[AccessRule<'a>], classes: Option<&'a Classes>) -> Result<Self> {
         let mut rules = vec![];
@@ -324,7 +345,11 @@ impl<'a> Policy<'a> {
                     return false;
                 }
             } else {
-                pending &= !rule.operations
+                pending &= !rule.operations;
+                // Its owner could change the rights anyway.
+                if owner && rule.operations & WRITE != 0 {
+                    pending &= !DELETE;
+                }
             }
         }
         self.fallback(owner, user, group, members, pending)
@@ -377,9 +402,9 @@ impl<'a> Policy<'a> {
             count + self.users.len()
         };
         let other_class = owner_class + 1;
-        let mut cases: Vec<(u64, u16, u16)> = vec![];
-        let mut changed = 0u16;
-        let mut bounds = vec![if permissive { 0 } else { u16::MAX }; other_class + 1];
+        let mut cases: Vec<(u64, u32, u32)> = vec![];
+        let mut changed = 0u32;
+        let mut bounds = vec![if permissive { 0 } else { u32::MAX }; other_class + 1];
         // A named user may also be the owner. Ordered rules see both
         // identities, whereas the POSIX owner class takes precedence.
         for user in std::iter::once(None).chain((0..self.users.len()).map(Some)) {
@@ -404,9 +429,9 @@ impl<'a> Policy<'a> {
                     } else {
                         memberships as u64
                     };
-                    let mut allowed = 0u16;
-                    let mut fallback = 0u16;
-                    for req in 0..16 {
+                    let mut allowed = 0u32;
+                    let mut fallback = 0u32;
+                    for req in REQUESTS {
                         if self.fallback(owner, user, memberships & 1 != 0, memberships >> 1, req) {
                             fallback |= 1 << req;
                         }
@@ -465,7 +490,7 @@ impl<'a> Policy<'a> {
                 .chain(&self.groups)
                 .all(|p| p.grant.is_some());
         for (classes, allowed, fallback) in cases {
-            let mut projected = 0u16;
+            let mut projected = 0u32;
             for (i, &m) in modes.iter().enumerate() {
                 if classes & (1 << i) != 0 {
                     projected |= covers(m)
@@ -508,7 +533,7 @@ impl<'a> Policy<'a> {
 }
 struct Projected {
     access: Classes,
-    changed: u16,
+    changed: u32,
     keep_structure: bool,
 }
 impl Projected {
@@ -568,6 +593,9 @@ fn inherited_default(
         // POSIX creation modes can remove every inherited grant. They
         // cannot guarantee an ordered allow for a mode-000 request.
         if !rule.deny {
+            if denied == 0 {
+                continue;
+            }
             if permissive {
                 return Err("creation mode cannot guarantee inherited allow".into());
             }
@@ -662,7 +690,7 @@ fn inherited_default(
 
 pub struct Projection {
     pub policy: Permissions,
-    changed: u16,
+    changed: u32,
     inherited_bound: bool,
     partial: bool,
 }
@@ -685,15 +713,15 @@ impl Projection {
             return "access unchanged".into();
         }
         let operations = if kind == Kind::Dir {
-            ["list", "create file", "create folder", "enter"]
+            ["delete", "list", "create file", "create folder", "enter"]
         } else {
-            ["read", "write", "append", "execute"]
+            ["", "read", "write", "append", "execute"]
         };
         let request = self.changed.trailing_zeros();
         let example = operations
             .into_iter()
             .enumerate()
-            .filter_map(|(i, name)| (request & (8 >> i) != 0).then_some(name))
+            .filter_map(|(i, name)| (request & (16 >> i) != 0).then_some(name))
             .collect::<Vec<_>>()
             .join(", ");
         format!(
@@ -719,12 +747,9 @@ pub fn translate_for(
     permissive: bool,
     ordinary: bool,
 ) -> Result<Projection> {
-    let rows = match &v.access {
-        // The controls only say how the rules got there.
-        Some(rules) => rules.rows.as_slice(),
-        None if ordinary => &[],
-        None => return Err("missing access rules".into()),
-    };
+    if v.access.is_none() && !ordinary {
+        return Err("missing access rules".into());
+    }
     if ordinary && v.default.is_some() {
         return Err("mode bits cannot establish child defaults".into());
     }
@@ -736,7 +761,7 @@ pub fn translate_for(
     if v.audit.is_some() || v.default.is_some() && target == Target::File {
         return Err("these rules cannot become basic permissions".into());
     }
-    let rows = AccessRule::decode(rows, target)?;
+    let rows = AccessRule::decode(v, target)?;
     let partial = rows.iter().any(|row| row.partial);
     if partial && permissive {
         return Err("operation outside mode translation".into());
@@ -896,6 +921,29 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn deleting_in_a_folder_is_part_of_writing() -> Result<()> {
+        let create = json!(["read", "write", "append", "exec"]);
+        let all = json!(["read", "write", "append", "exec", "delete_child"]);
+        let bob = |ops: &Value, mode: &str| json!([{"user":42,"allow":ops}, mode]);
+        let first = |v: Value, kind| -> Result<Value> { Ok(project(&v, kind, false)?[0].clone()) };
+        for (ops, mode, kind, allow) in [
+            (&create, "rwx------", Kind::Dir, "r-x"),
+            (&all, "rwx------", Kind::Dir, "rwx"),
+            // There only the owner deletes for others.
+            (&create, "rwx-----T", Kind::Dir, "rwx"),
+            (&create, "rwx------", Kind::File, "rwx"),
+        ] {
+            let row = first(bob(ops, mode), kind)?;
+            assert_eq!(row, json!({"user":42,"allow":allow}), "{mode}");
+        }
+        // Without a mode they are from FreeBSD, where writing is enough.
+        let only = json!([{"user":42,"allow":create}]);
+        assert_eq!(first(only, Kind::Dir)?["allow"], "rwx");
+        let high = project(&bob(&all, "rwx------"), Kind::Dir, true)?;
+        assert_eq!(high[0]["allow"], "rwx");
+        Ok(())
+    }
     #[test]
     fn repeated_user_rules_share_one_class() -> Result<()> {
         let source = json!([

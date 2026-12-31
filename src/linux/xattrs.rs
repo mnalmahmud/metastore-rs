@@ -35,6 +35,8 @@ type Values = BTreeMap<Vec<u8>, Vec<u8>>;
 struct NamespaceValues {
     values: Values,
     inaccessible: bool,
+    /// The filesystem has no such attributes, although it can list others.
+    unsupported: bool,
 }
 type Observation = BTreeMap<Space, NamespaceValues>;
 enum Listing {
@@ -68,6 +70,11 @@ fn observe(f: &File, spaces: &[Space]) -> Result<Listing> {
             Ok(None) => return Err("attribute disappeared during inspection".into()),
             Err(Errno::ACCESS | Errno::PERM) => values.inaccessible = true,
             Err(err) => return Err(err.into()),
+        }
+    }
+    for &space in spaces {
+        if !obs.contains_key(&space) && read(f, &space.full(b"metastore")) == Err(Errno::NOTSUP) {
+            obs.entry(space).or_default().unsupported = true;
         }
     }
     Ok(Listing::Listed(obs))
@@ -150,6 +157,9 @@ fn captured_namespaces(
     let mut out = Attributes::default();
     for space in SPACES {
         let found = obs.remove(&space).unwrap_or_default();
+        if found.unsupported {
+            continue;
+        }
         let visible = space == Space::User || trusted_visible;
         if visible && !found.inaccessible {
             out.insert(space, Namespace::complete(found.values)?);
@@ -203,6 +213,13 @@ fn plan_namespace(f: &File, ns: Space, values: &Namespace) -> Result<Vec<Effect>
             Listing::TooLarge => return Err("the attribute list is incomplete".into()),
         };
         let namespace = obs.remove(&ns).unwrap_or_default();
+        if namespace.unsupported {
+            return if values.is_empty() {
+                Ok(vec![])
+            } else {
+                Err(unsupported().into())
+            };
+        }
         if namespace.inaccessible {
             return Err(Errno::ACCESS.into());
         }

@@ -93,6 +93,9 @@ pub(super) fn prune(
                 }
                 crate::signals::Interrupts::check()?;
                 let folder = Object::inspect(&tree.root, crate::relpath::parent_of(p))?;
+                if folder.evidence != Evidence::read(&parent)? {
+                    return Err("directory replaced".into());
+                }
                 match crate::protected::with_write(&folder, || Ok(remove_directory(&parent, name)?))
                 {
                     Ok(()) => found.push(p.into()),
@@ -141,6 +144,8 @@ fn parent_effects(obj: &Object, e: &Entry, accounts: &SystemAccounts) -> Result<
             match effect {
                 Effect::Acl(crate::permissions::DEFAULT, _) => inherited.push(effect),
                 Effect::Rules(_) => inherited.push(effect),
+                // The owner still has to get in and make folders.
+                Effect::Narrow(mode) => inherited.insert(0, Effect::Narrow(mode | 0o700)),
                 _ => (),
             }
         }

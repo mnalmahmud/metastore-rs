@@ -23,6 +23,8 @@ pub enum Effect {
     /// A POSIX access list, which comes with the mode.
     Acl(&'static str, Option<Vec<u8>>),
     Mode(u32),
+    /// Take away what this mode lacks, before a list changes.
+    Narrow(u32),
     /// Ordered rules, which replace the mode.
     Rules(crate::ordered::Change),
     /// What Windows writes to the log.
@@ -46,7 +48,7 @@ impl Effect {
             Self::Project(..) => Component::Project,
             Self::Acl(DEFAULT, _) => Component::Default,
             Self::Acl(..) | Self::Rules(_) | Self::Audit(_) => Component::Perms,
-            Self::Mode(_) | Self::Special(_) => Component::Perms,
+            Self::Mode(_) | Self::Narrow(_) | Self::Special(_) => Component::Perms,
             Self::Attr(_) | Self::Label(..) => Component::Xattrs,
             Self::Capabilities(_) => Component::Caps,
             Self::Flags(..) => Component::Flags,
@@ -66,9 +68,10 @@ impl Effect {
         match self {
             Self::Project(..) | Self::Group(_) | Self::Owner(_) => 0,
             Self::Attr(_) => 1,
-            Self::Acl(..) => 2,
-            Self::Mode(_) => 3,
-            Self::Rules(_) | Self::Audit(_) => 4,
+            Self::Acl(..) | Self::Narrow(_) => 2,
+            // On macOS a mode must not open a file before its rules deny somebody.
+            Self::Rules(_) | Self::Audit(_) => 3,
+            Self::Mode(_) => 4,
             Self::Special(_) | Self::Label(..) | Self::Capabilities(_) => 5,
             // Flags can forbid this.
             Self::Time(..) => 6,
@@ -87,7 +90,7 @@ impl Effect {
     fn access_policy(&self) -> bool {
         match self {
             Self::Acl(key, _) => *key != DEFAULT,
-            Self::Mode(_) | Self::Special(_) | Self::Rules(_) => true,
+            Self::Mode(_) | Self::Narrow(_) | Self::Special(_) | Self::Rules(_) => true,
             _ => false,
         }
     }
@@ -156,6 +159,13 @@ impl Effect {
     }
 }
 
+#[test]
+fn a_list_comes_between_a_narrower_and_the_new_mode() {
+    let list = Effect::Acl(crate::permissions::ACCESS, None).rank();
+    assert!(Effect::Narrow(0).rank() == list && list < Effect::Mode(0).rank());
+    assert!(Effect::Mode(0).rank() < Effect::Special(0).rank());
+    assert!(Effect::Mode(0).requires(&Effect::Narrow(0)));
+}
 #[test]
 fn one_label_does_not_stand_for_another() {
     let label = |label| Effect::Label(label, None, None);

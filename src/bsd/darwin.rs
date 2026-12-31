@@ -46,8 +46,12 @@ fn uuid(row: &Rule) -> Result<[u8; 16]> {
     }
 }
 /// Whether this object can hold the recorded access and audit rules as they are.
-pub fn direct(v: &Permissions, _: &Object) -> Result<(bool, bool)> {
-    Ok((v.by_uuid(), false))
+pub fn direct(v: &Permissions, obj: &Object) -> Result<(bool, bool)> {
+    // Disks such as FAT have no access lists.
+    // SAFETY: the descriptor is borrowed for the call.
+    let lists =
+        unsafe { libc::fpathconf(obj.handle.as_raw_fd(), libc::_PC_EXTENDED_SECURITY_NP) } != 0;
+    Ok((lists && v.by_uuid(), false))
 }
 /// Rules stand beside the mode here.
 pub fn capture(obj: &Object, _: &SystemAccounts) -> Result<Option<Permissions>> {
@@ -86,10 +90,8 @@ fn decode(acl: io::Result<Owned>, dir: bool) -> Result<Option<Rules>> {
         let owner = match acl {
             Ok(o) => o,
             Err(e)
-                if matches!(
-                    e.raw_os_error(),
-                    Some(libc::ENOENT | libc::ENOATTR | libc::ENOTSUP)
-                ) =>
+                if crate::report::unsupported(&e)
+                    || matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ENOATTR)) =>
             {
                 return Ok(None);
             }

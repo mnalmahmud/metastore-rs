@@ -26,6 +26,8 @@ pub struct Entries {
     index: crate::path_index::Paths<Slot>,
     /// Entries whose names this system misreads. They are only kept for others.
     misread: Vec<Entry>,
+    /// The folders above, if these are only some of the entries.
+    above: Vec<Entry>,
     data: Mutex<Spool>,
 }
 struct Spool {
@@ -42,6 +44,7 @@ impl Entries {
         Self {
             index: Default::default(),
             misread: vec![],
+            above: vec![],
             data: Mutex::new(Spool {
                 file: spooled_tempfile(limit),
                 end: 0,
@@ -86,6 +89,11 @@ impl Entries {
         for p in self.keys().filter(|p| in_scope(roots, p)) {
             kept.insert(p.to_owned(), &self.load(p)?)?;
         }
+        let above = self.keys().filter(|p| {
+            let holds = |root: &PathBuf| root.starts_with(p) || *p == Path::new(".");
+            !in_scope(roots, p) && roots.iter().any(holds)
+        });
+        kept.above = above.map(|p| self.load(p)).collect::<Result<_>>()?;
         kept.misread.clone_from(&self.misread);
         kept.misread_within(roots);
         for root in roots {
@@ -99,6 +107,14 @@ impl Entries {
             }
         }
         Ok(kept)
+    }
+    /// What is recorded for this folder, also if it is only above these entries.
+    #[cfg(any(windows, test))]
+    pub fn folder(&self, p: &Path) -> Result<Option<Entry>> {
+        if self.contains_key(p) {
+            return self.load(p).map(Some);
+        }
+        Ok(self.above.iter().find(|e| e.path.path() == p).cloned())
     }
     /// Something that is not a folder, but has paths below it or is the top. The
     /// index has what is in a folder right after it.
@@ -171,6 +187,24 @@ fn protects(e: &Entry) -> bool {
 mod tests {
     use super::*;
     use crate::attributes::Namespace;
+    #[test]
+    fn folders_above_a_part_are_still_known() -> Result<()> {
+        let mut entries = Entries::new();
+        for (path, kind) in [
+            (".", Kind::Dir),
+            ("a", Kind::Dir),
+            ("a/b", Kind::File),
+            ("c", Kind::Dir),
+        ] {
+            entries.insert(path.into(), &Entry::new(path.as_ref(), kind)?)?;
+        }
+        let part = entries.within(&["a/b".into()], Path::new("/"))?;
+        assert_eq!(Vec::from_iter(part.keys()), [Path::new("a/b")]);
+        for (path, known) in [(".", true), ("a", true), ("a/b", true), ("c", false)] {
+            assert_eq!(part.folder(path.as_ref())?.is_some(), known, "{path}");
+        }
+        Ok(())
+    }
     #[test]
     fn forced_spill_preserves_order_and_replacements() -> Result<()> {
         let mut entries = Entries::with_limit(64);

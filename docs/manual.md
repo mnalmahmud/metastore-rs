@@ -169,6 +169,9 @@ git add .metadata
   contradict each other, that file is left alone.
 - **Privileges.** Owners, project IDs, labels, capabilities, trusted attributes
   and system flags usually need root. `restore` names what it could not change.
+- **`git checkout FILE`** and `git restore FILE` write a new file with ordinary
+  permissions, and no hook puts the old ones back. Run `metastore restore FILE`
+  after that.
 - **IMA signatures** belong to the exact contents of a file. Run `save` after you
   change a signed file, or `restore` puts the old signature back.
 - **Memory** grows with the number of paths: about 680 MiB for one million files.
@@ -183,7 +186,8 @@ git add .metadata
 
 The names are those of the snapshot, and `null` means that there is no value. The
 property is `missing` for a path that does not exist, `type` if it is no longer a
-file or no longer a folder, and `unrecorded` if it is not in the snapshot.
+file or no longer a folder, and `unrecorded` if it is not in the snapshot. With
+`--prune`, it is `extra` for an empty folder that `restore --prune` would remove.
 
 ## File times
 

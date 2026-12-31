@@ -13,7 +13,7 @@ use windows_sys::Win32::{
         AdjustTokenPrivileges,
         Authorization::{ConvertSidToStringSidW, ConvertStringSidToSidW},
         GetTokenInformation, ImpersonateSelf, LookupAccountNameW, LookupAccountSidW, PSID,
-        RevertToSelf, SE_PRIVILEGE_ENABLED, SecurityImpersonation, SidTypeUser,
+        RevertToSelf, SE_PRIVILEGE_ENABLED, SecurityImpersonation, SidTypeDomain, SidTypeUser,
         TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY, TOKEN_USER, TokenUser,
     },
     System::Threading::{GetCurrentProcess, GetCurrentThread, OpenProcessToken, OpenThreadToken},
@@ -106,7 +106,8 @@ pub fn sid(name: &str) -> io::Result<Option<String>> {
             &mut domains,
             &mut kind,
         );
-        found(answer)?
+        // A computer or domain can have the name of a group on Unix.
+        (found(answer)? && kind != SidTypeDomain)
             .then(|| text(sid.as_mut_ptr().cast()))
             .transpose()
     }
@@ -140,6 +141,8 @@ pub fn current() -> io::Result<String> {
 // The fixed numbers of these rights, from wdm.h.
 /// See and set what is written to the log.
 pub(super) const SECURITY: u32 = 8;
+/// Read everything, as a backup has to.
+pub(super) const BACKUP: u32 = 17;
 pub(super) const TAKE_OWNERSHIP: u32 = 9;
 /// Give files to others.
 pub(super) const RESTORE: u32 = 18;
@@ -215,6 +218,8 @@ fn accounts_lead_to_their_sid_and_back() -> io::Result<()> {
     assert_eq!(sid(&name)?, Some(me));
     assert_eq!(self::name("S-1-5-21-1-2-3-1001")?, None);
     assert_eq!(sid("nobody-has-this-name")?, None);
+    let computer = std::env::var("COMPUTERNAME").map_err(io::Error::other)?;
+    assert_eq!(sid(&computer)?, None, "{computer}");
     assert!(self::name("S-1-").is_err());
     Ok(())
 }

@@ -60,6 +60,8 @@ to build and test.
 - Only Linux and FreeBSD can open a file they may not read. Elsewhere such a
   file is known by its folder and name, so each step checks that the name still
   leads to the same file.
+- On OpenBSD and DragonFly BSD, nothing in a folder can be reached without
+  permission to list it. The others only need permission to enter.
 - On FreeBSD, attributes are read directly and not through the crate `xattr`. That
   turns "only root may look" into "there are none", and `restore` would trust it.
 - A list that must be simplified may name up to 32 users and eight groups. A longer
@@ -202,7 +204,8 @@ same answers. Wine cannot show this, as it turns the rules into Unix modes.
   used as a path, see `Entries::misread`.
 - Two recorded names for the same file, such as `a` and `A`, are refused by
   `spelling.rs`. It asks the file system, so names that do not exist yet are not
-  compared. Creating the second folder then fails.
+  compared. Creating the second folder then fails. Hard links in one folder are
+  the same file too, so there it compares the names without case.
 - `PathBuf::push` adds `\`. For a path in the tree use `relpath::push`.
 
 ### Between Unix and Windows
@@ -227,7 +230,8 @@ stays, and `save` on Unix says so.
 - Administrators and SYSTEM count as root and keep their access.
 - An ordinary mode only opens a closed file again if it has a rule for `OWNER
   RIGHTS`. All other closed files were closed by somebody else.
-- An account only gets a rule if the recorded folders above let it in.
+- An account only gets a rule if the recorded folders above let it in. A user who
+  may do less than all others is then still denied, as a group can let them in.
 - Nobody can deny a user who is unknown here. If one may do less than a group or
   all others, those get only what that user has.
 - Rules add up on Windows, so with `604` the group would get what all others
@@ -246,8 +250,11 @@ stays, and `save` on Unix says so.
 - A file that is not executable stays so, as Windows lets people run nearly every
   file.
 - Rights that a mode cannot hold, such as changing the owner, are left out.
+- With `w`, people may delete what others have in a folder, unless it is sticky. So
+  they only get it if the rules allow that too, or to delete every file in it.
 - If a rule denies something to an account that is unknown here, all others and
-  the groups lose it too, and so do named users if that account is a group. The
+  the groups lose it too, and so do named users if that account is a group or has
+  no name. The
   owner keeps it, and with `--permissive` everybody does.
 
 ## Not done yet

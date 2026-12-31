@@ -24,7 +24,15 @@ pub(crate) extern "C" fn interrupted(signal: i32) {
 pub struct Interrupts {
     // Dropped in this order.
     _handlers: Handlers,
+    _reset: Reset,
     _lock: MutexGuard<'static, ()>,
+}
+/// A signal ends one command, not every later one of the same program.
+struct Reset;
+impl Drop for Reset {
+    fn drop(&mut self) {
+        INTERRUPTED.store(0, Ordering::Relaxed);
+    }
 }
 impl Interrupts {
     /// Take over the signals that the parent process did not ignore.
@@ -35,6 +43,7 @@ impl Interrupts {
         INTERRUPTED.store(0, Ordering::Relaxed);
         Ok(Self {
             _handlers: Handlers::install()?,
+            _reset: Reset,
             _lock: lock,
         })
     }

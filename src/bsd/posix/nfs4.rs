@@ -66,8 +66,17 @@ impl Principal {
         }
     }
 }
-fn render(row: &Row) -> Result<Rule> {
-    Dialect::Nfs4.decode(row.principal.subject(), row.action, row.mask, row.flags)
+fn render(row: &Row, a: &SystemAccounts) -> Result<Rule> {
+    let name = |role: Role, id| {
+        role.check_observation(id)?;
+        a.observed(role, id)
+    };
+    let subject = match row.principal {
+        Principal::User(id) => Subject::User(name(Role::Owner, id)?),
+        Principal::NamedGroup(id) => Subject::Group(name(Role::Group, id)?),
+        _ => row.principal.subject(),
+    };
+    Dialect::Nfs4.decode(subject, row.action, row.mask, row.flags)
 }
 fn read(native: &Owned, dir: bool) -> Result<Vec<Row>> {
     let mut rows = vec![];
@@ -157,7 +166,16 @@ pub fn clear(file: &File) -> Result<()> {
     }
     Ok(())
 }
-pub fn capture(obj: &Object, _: &SystemAccounts) -> Result<Option<Permissions>> {
+/// Leave only a mode, and that only for the owner. What a rule denied could be
+/// open as soon as it is gone, so the others wait for the mode that follows.
+pub fn close(file: &File, dir: bool) -> Result<()> {
+    let live = open(file)?.ok_or("NFSv4 ACL unavailable")?;
+    let mut rows = read(&live, dir)?;
+    rows.retain(|row| row.action == Action::Deny || row.principal == Principal::Owner);
+    Acl(rows).write(file, dir)?;
+    clear(file)
+}
+pub fn capture(obj: &Object, a: &SystemAccounts) -> Result<Option<Permissions>> {
     let dir = obj.meta.is_dir();
     let Some(f) = obj.visible()? else {
         return Ok(None);
@@ -169,7 +187,10 @@ pub fn capture(obj: &Object, _: &SystemAccounts) -> Result<Option<Permissions>> 
     let (events, access): (Vec<_>, Vec<_>) = rows.into_iter().partition(|row| row.action.event());
     let rules = |rows: Vec<Row>| -> Result<Rules> {
         Ok(Rules {
-            rows: rows.iter().map(render).collect::<Result<_>>()?,
+            rows: rows
+                .iter()
+                .map(|row| render(row, a))
+                .collect::<Result<_>>()?,
             ..Rules::default()
         })
     };

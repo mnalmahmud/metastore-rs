@@ -1,10 +1,8 @@
 //! Use file descriptors and one MAC element per call. Never modify the
 //! filesystem's backing extattrs directly.
 use crate::{
-    Result,
-    fields::Fields,
-    report::Unsupported,
-    security::{Label as Policy, Labels},
+    Result, entry::Entry, fields::Fields, inspection::Notice, report::Unsupported,
+    security::Label as Policy,
 };
 use std::{
     ffi::{CStr, CString, c_char, c_void},
@@ -43,12 +41,7 @@ fn check(rc: i32) -> io::Result<()> {
     (rc == 0).ok_or_else(io::Error::last_os_error)
 }
 fn multilabel(file: &File) -> Result<bool> {
-    let mut stat = std::mem::MaybeUninit::<libc::statfs>::zeroed();
-    // SAFETY: fstatfs initializes the matching FreeBSD statfs on success.
-    unsafe {
-        check(libc::fstatfs(file.as_raw_fd(), stat.as_mut_ptr()))?;
-        Ok(stat.assume_init().f_flags & 0x04000000 != 0) // MNT_MULTILABEL
-    }
+    Ok(rustix::fs::fstatfs(file)?.f_flags & 0x04000000 != 0) // MNT_MULTILABEL
 }
 fn read(file: &File, policy: Policy) -> Result<Option<Vec<u8>>> {
     let key = short(policy);
@@ -77,18 +70,29 @@ fn read(file: &File, policy: Policy) -> Result<Option<Vec<u8>>> {
         .ok_or("unexpected MAC element")?;
     Ok(Some(value.to_vec()))
 }
-pub fn capture(file: &File, fields: Fields) -> Result<Labels> {
-    let mut labels = Labels::new();
-    if multilabel(file)? {
-        for policy in POLICIES {
-            if fields.contains(policy.field())
-                && let Some(value) = read(file, policy)?
-            {
-                labels.insert(policy, Some(value.into()));
+pub fn capture(
+    file: &File,
+    fields: Fields,
+    e: &mut Entry,
+    notices: &mut Vec<Notice>,
+) -> Result<()> {
+    if !multilabel(file)? {
+        return Ok(());
+    }
+    for policy in POLICIES.into_iter().filter(|p| fields.contains(p.field())) {
+        match read(file, policy) {
+            Ok(value) => {
+                let value = value.map(|value| (policy, Some(value.into())));
+                e.security.labels.extend(value);
             }
+            Err(err) if crate::report::denied(err.as_ref()) => {
+                notices.push(Notice::Unreadable(policy.key()));
+                e.unknown.set(policy.field(), true);
+            }
+            Err(err) => return Err(err),
         }
     }
-    Ok(labels)
+    Ok(())
 }
 fn element(key: Policy, value: &[u8]) -> Result<CString> {
     if !POLICIES.contains(&key)

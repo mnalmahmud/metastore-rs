@@ -85,7 +85,12 @@ mod roots {
         d: D,
     ) -> std::result::Result<Vec<PathBuf>, D::Error> {
         let raw = Vec::<RawBytes>::deserialize(d)?;
-        let path = |raw: &RawBytes| Some(os_str(raw.as_bytes()).ok()?.into());
+        // Windows would take a `\` in a name for a folder.
+        let path = |raw: &RawBytes| {
+            let text = os_str(raw.as_bytes()).ok()?;
+            let split = cfg!(windows) && raw.as_bytes().contains(&b'\\');
+            (!split).then(|| text.into())
+        };
         let paths: Option<Vec<PathBuf>> = raw.iter().map(path).collect();
         let wrong = || D::Error::custom("paths needs names that work here");
         let mut paths = paths.filter(|p| !p.is_empty()).ok_or_else(wrong)?;
@@ -116,7 +121,10 @@ impl Header {
         struct Version {
             metastore: u64,
         }
-        let Ok(Version { metastore }) = serde_json::from_slice(line) else {
+        // A list such as [2] would count as a version too.
+        let object = line.trim_ascii_start().starts_with(b"{");
+        let Some(Version { metastore }) = serde_json::from_slice(line).ok().filter(|_| object)
+        else {
             return Err(FOREIGN.into());
         };
         if metastore != VERSION {
@@ -283,7 +291,7 @@ fn emit(mut sink: impl Write, record: &impl Serialize) -> Result<()> {
     Ok(())
 }
 /// How the index orders paths, for those that it cannot hold.
-fn order(a: &[u8], b: &[u8]) -> std::cmp::Ordering {
+pub fn order(a: &[u8], b: &[u8]) -> std::cmp::Ordering {
     let top = |raw: &[u8]| raw != b".";
     let parts = a.split(|c| *c == b'/').cmp(b.split(|c| *c == b'/'));
     top(a).cmp(&top(b)).then(parts)

@@ -17,11 +17,11 @@ pub fn made(sid: &Sid) -> bool {
         .iter()
         .any(|start| sid.as_str().starts_with(start))
 }
-/// `CORP\alice` without the part in front.
+/// `CORP\alice` without the part in front, if there is more.
 #[cfg(any(unix, test))]
-pub fn short(name: &Name) -> Result<Name> {
-    let parts = name.as_bytes().rsplit(|&b| b == b'\\').next();
-    Ok(crate::bytes::RawBytes::from(parts.unwrap_or_default()).try_into()?)
+pub fn short(name: &Name) -> Option<Name> {
+    let last = name.as_bytes().rsplit(|&b| b == b'\\').next()?;
+    crate::bytes::RawBytes::from(last).try_into().ok()
 }
 
 /// What `rwx` stands for.
@@ -31,14 +31,22 @@ const RIGHTS: [(Operations, u32); 4] = [
     (Operations::APPEND, 2),
     (Operations::EXEC, 1),
 ];
-/// The parts of ordered rules that a mode can hold.
-pub fn bare(rows: &[Rule]) -> Vec<Rule> {
+/// The parts of ordered rules that a mode can hold. `deletes` says that `w` would
+/// also allow to delete what others have in this folder.
+fn bare(rows: &[Rule], deletes: bool) -> Vec<Rule> {
+    let below = [Inherit::FILE, Inherit::DIR];
     let here = rows.iter().filter(|r| !r.inherit.contains(Inherit::ONLY));
     here.map(|row| {
         let mut operations = Operations::default();
         for (op, _) in RIGHTS {
             operations.set(op, row.operations.contains(op));
         }
+        // The usual rights to change files on Windows let people delete each file
+        // in the folder instead.
+        let each = row.operations.contains(Operations::DELETE)
+            && below.iter().all(|kind| row.inherit.contains(*kind));
+        let delete = each || row.operations.contains(Operations::DELETE_CHILD);
+        operations.set(Operations::DELETE_CHILD, deletes && delete);
         Rule {
             operations,
             inherit: Inherit::default(),
@@ -71,7 +79,8 @@ pub fn to_unix(
     let mut rows = vec![];
     // What rules for accounts unknown here deny to some user, and to a group.
     let mut denied = [Operations::default(); 2];
-    for mut row in bare(&rules.rows) {
+    let deletes = dir && live & 0o1000 == 0;
+    for mut row in bare(&rules.rows, deletes) {
         let known = match &row.subject {
             Subject::Special(Special::Authenticated) => Some(Subject::Special(Special::Everyone)),
             Subject::User(id) | Subject::Group(id) => {
@@ -87,7 +96,11 @@ pub fn to_unix(
             }
             other => Some(other.clone()),
         };
-        let group = matches!(row.subject, Subject::Group(_));
+        // One without a name is recorded as a user, but nobody knows.
+        let group = !matches!(
+            row.subject,
+            Subject::User(Identity::Windows { name: Some(_), .. })
+        );
         let Some(subject) = known else {
             left_out = true;
             if row.action == Action::Deny && !permissive {
@@ -120,6 +133,7 @@ pub fn to_unix(
         for (op, bit) in RIGHTS {
             operations.set(op, live >> 6 & bit != 0);
         }
+        operations.set(Operations::DELETE_CHILD, deletes && live & 0o200 != 0);
         rows.insert(
             0,
             rule(owner, Action::Allow, operations, Inherit::default()),
@@ -130,10 +144,30 @@ pub fn to_unix(
     } else {
         crate::entry::Kind::File
     };
-    let ordered = Permissions::rules(rows);
-    let mut policy = crate::translation::project(&ordered, kind, permissive)?;
-    policy.special = live & 0o7000;
+    let ordered = Permissions {
+        // Whoever has no rule may do nothing.
+        classes: Permissions::from_mode(0).classes,
+        special: live & 0o7000,
+        ..Permissions::rules(rows)
+    };
+    let policy = crate::translation::project(&ordered, kind, permissive)?;
     Ok(Some((policy, left_out)))
+}
+/// Permissions of Unix without ordered rules.
+#[cfg(any(windows, test))]
+pub fn plain(v: &Permissions, dir: bool, permissive: bool) -> Result<Permissions> {
+    let mut v = v.clone();
+    v.audit = None;
+    let Some(rules) = &mut v.access else {
+        return Ok(v);
+    };
+    rules.rows = bare(&rules.rows, dir && v.special & 0o1000 == 0);
+    let kind = if dir {
+        crate::entry::Kind::Dir
+    } else {
+        crate::entry::Kind::File
+    };
+    crate::translation::project(&v, kind, permissive)
 }
 fn rule(subject: Subject, action: Action, operations: Operations, inherit: Inherit) -> Rule {
     Rule {
@@ -274,6 +308,17 @@ pub fn to_windows(
             others[n] &= bits[n];
         }
     }
+    // Somebody who is only named in the other half can be in one of these groups.
+    for (grant, bits, _) in &mut named {
+        let same =
+            |g: &crate::policy::Grant| g.group == grant.group && g.id.key() == grant.id.key();
+        for n in 0..2 {
+            if !both[n].grants.iter().any(same) {
+                left_out |= bits[n] & !others[n] != 0;
+                bits[n] &= others[n];
+            }
+        }
+    }
     let need = if dir { 5 } else { 4 };
     let ordinary = others.iter().all(|bits| bits & need == need);
     left_out |= !ordinary && others != [0, 0];
@@ -281,8 +326,12 @@ pub fn to_windows(
     let mut classes = vec![];
     let mut add = |[now, later]: [u32; 2], found: Option<(Subject, bool)>| {
         match found {
-            // A closed folder above keeps this account out by itself.
-            Some((_, false)) if ordinary => (),
+            // A closed folder above keeps this account out by itself. But a group can
+            // let a user in, so deny one who may do less than all others.
+            Some((who, false))
+                if ordinary
+                    && (matches!(who, Subject::Group(_))
+                        || others[0] & !now | others[1] & !later == 0) => {}
             Some((who, enters)) => {
                 left_out |= !enters && now | later != 0;
                 let [now, later] = if enters { [now, later] } else { [0, 0] };
@@ -360,8 +409,12 @@ pub fn to_windows(
 /// recorded does not stop it.
 #[cfg(any(windows, test))]
 pub fn enters(folder: &crate::entry::Entry, group: bool, id: &Identity) -> bool {
-    let Some(c) = folder.permissions.as_ref().and_then(|v| v.classes.as_ref()) else {
+    let Some(v) = &folder.permissions else {
         return true;
+    };
+    // Rules that cannot be simplified let nobody in.
+    let Some(c) = plain(v, true, false).ok().and_then(|v| v.classes) else {
+        return false;
     };
     let is = |other: &Option<Identity>| other.as_ref().is_some_and(|o| o.key() == id.key());
     let mask = c.mask.unwrap_or(7);
@@ -520,6 +573,16 @@ mod tests {
         );
     }
     #[test]
+    fn who_is_only_named_for_new_files_gets_no_more_than_others() {
+        // On Unix all others may list this folder, but not the group.
+        let default = json!([{"user":1001,"allow":"rwx"}, "rwxr-x---"]);
+        let v = sample::folder(json!("rwx---r-x"), default);
+        let (rules, _, left_out) = become_rules(v, true, Some(2000));
+        assert!(rules.contains(&format!("{BOB} Allow rwx+o")), "{rules:?}");
+        assert!(!rules.contains(&format!("{BOB} Allow rx")), "{rules:?}");
+        assert!(left_out);
+    }
+    #[test]
     fn a_closed_folder_stops_who_may_not_enter() {
         let folder = |perms: Value, owner: Option<u32>, group: Option<u32>| {
             let kind = crate::entry::Kind::Dir;
@@ -547,6 +610,9 @@ mod tests {
         let granted = grant("r-x");
         assert!(enters(&granted, true, &devs) && !enters(&granted, false, &devs));
         assert!(!enters(&grant("r--"), true, &devs));
+        // Rules of FreeBSD or macOS count as well.
+        let ordered = folder(json!([{"who":"owner","allow":["read","exec"]}]), None, None);
+        assert!(!enters(&ordered, true, &devs) && !enters(&ordered, false, &devs));
         let mut nothing = granted;
         nothing.permissions = None;
         assert!(enters(&nothing, true, &devs));
@@ -604,9 +670,26 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn rights_to_create_files_do_not_become_rights_to_delete_them() {
+        let write = ["read", "write", "append", "exec"];
+        let full = ["read", "write", "append", "exec", "delete_child"];
+        let change = ["read", "write", "append", "exec", "delete"];
+        let bob = json!({"user":BOB,"allow":full});
+        let mode = |users: Value, live| unix(json!([bob, users]), true, live).unwrap().0;
+        let users = |ops: &[&str]| json!({"group":USERS,"allow":ops});
+        assert_eq!(mode(users(&write), 0o700), 0o755);
+        assert_eq!(mode(users(&full), 0o700), 0o777);
+        assert_eq!(mode(users(&write), 0o1700), 0o1777);
+        // They may delete each file in it.
+        let below = json!({"group":USERS,"allow":change,"inherit":["file","dir"]});
+        assert_eq!(mode(below, 0o700), 0o777);
+        assert_eq!(mode(users(&change), 0o700), 0o755);
+    }
+    #[test]
     fn a_deny_for_an_unknown_account_opens_nothing() {
         let who = |kind: &str, sid: &str, action: &str| json!({kind:sid,action:["read"]});
         let gone = "S-1-5-21-1-2-3-9";
+        let named = |kind: &str| json!({kind:["CORP\\gone",gone],"deny":["read"]});
         let (devs, users) = (who("group", DEVS, "allow"), who("group", USERS, "allow"));
         for kind in ["user", "group"] {
             let deny = who(kind, gone, "deny");
@@ -626,8 +709,13 @@ mod tests {
             };
             Ok((sid.as_str() == BOB).then_some(Subject::User(Identity::Id(1001))))
         };
-        for (kind, allow) in [("user", 4), ("group", 0)] {
-            let rows = json!([who(kind, gone, "deny"), who("user", BOB, "allow")]);
+        // Without a name nobody knows which of both it is.
+        for (kind, deny, allow) in [
+            ("user", named("user"), 4),
+            ("group", named("group"), 0),
+            ("unnamed", who("user", gone, "deny"), 0),
+        ] {
+            let rows = json!([deny, who("user", BOB, "allow")]);
             let v = sample::windows(rows);
             let (v, _) = to_unix(&v, false, 0o600, false, find).unwrap().unwrap();
             let grants = v.classes.unwrap().grants;
@@ -687,6 +775,11 @@ mod tests {
         };
         // The closed folder above an ordinary file does it alone.
         assert_eq!(rules("rw-r--r--"), (vec![], false));
+        // But not for somebody whom that folder lets in as part of a group.
+        let v = policy(json!([{"user":1001,"allow":"---"}, {"limit":"r--"}, "rw-r--r--"]));
+        let find = |group, id: &Identity| Ok(account(group, id).map(|(who, _)| (who, false)));
+        let (v, _) = to_windows(&v, false, None, find).unwrap();
+        assert_eq!(shown(&v), [format!("{BOB} Deny rwx")]);
         let closed = [
             format!("{BOB} Deny rw"),
             "Special(Owner) Allow rw".into(),
@@ -697,7 +790,8 @@ mod tests {
     #[test]
     fn the_company_is_no_part_of_a_name_on_unix() -> Result<()> {
         let name = |text: &str| Name::try_from(crate::bytes::RawBytes::from(text));
-        assert_eq!(short(&name("CORP\\Smith")?)?, name("Smith")?);
+        assert_eq!(short(&name("CORP\\Smith")?), Some(name("Smith")?));
+        assert_eq!(short(&name("CORP\\")?), None);
         Ok(())
     }
 }

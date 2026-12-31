@@ -1,7 +1,7 @@
 //! Access lists (DACLs) and lists of what to write to the log (SACLs).
 use super::{
     Local,
-    accounts::{Privileges, RESTORE, SECURITY, TAKE_OWNERSHIP, current, text},
+    accounts::{BACKUP, Privileges, RESTORE, SECURITY, TAKE_OWNERSHIP, current, text},
     checked, status, wide,
 };
 use crate::{
@@ -75,7 +75,9 @@ impl Acl {
         let mut list = null_mut();
         let mut descriptor = Local(null_mut());
         // Only administrators may see audit rules, and must ask for it.
-        let asked = audit.then(|| Privileges::enable(&[SECURITY])).transpose()?;
+        let asked = audit
+            .then(|| Privileges::enable(&[SECURITY, BACKUP]))
+            .transpose()?;
         let again = audit.then(|| again(f, READ_CONTROL | ACCESS_SYSTEM_SECURITY));
         let again = again.transpose()?;
         let mut unused = null_mut();
@@ -202,7 +204,7 @@ impl Acl {
             true => (SACL_SECURITY_INFORMATION, none, list),
             false => (DACL_SECURITY_INFORMATION, list, none),
         };
-        let asked = self.audit.then(|| Privileges::enable(&[SECURITY]));
+        let asked = self.audit.then(|| Privileges::enable(&[SECURITY, BACKUP]));
         let asked = asked.transpose()?;
         let f = again(f, READ_CONTROL | access)?;
         // SAFETY: the list is null or valid. This call adds what the folder above
@@ -237,10 +239,19 @@ impl Acl {
 }
 /// Windows passes new access rules of a folder on by itself, but not its audit
 /// rules. Setting a file's own rules once more makes it take those of its folder.
-/// Return whether that worked for everything below.
+/// Return whether that worked for everything below. An administrator may also set
+/// audit rules in a folder that shows them nothing.
 fn renew_below(dir: &File) -> Result<bool> {
+    let open = |f: &File| -> io::Result<File> {
+        let _asked = Privileges::enable(&[BACKUP])?;
+        again(f, FILE_LIST_DIRECTORY)
+    };
+    let inspect = |folder: &File, name: &[u8]| -> io::Result<Object> {
+        let _asked = Privileges::enable(&[BACKUP])?;
+        Object::inspect(folder, crate::native::listed(name).as_ref())
+    };
     let mut complete = true;
-    let mut folders = vec![again(dir, FILE_LIST_DIRECTORY)?];
+    let mut folders = vec![open(dir)?];
     while let Some(folder) = folders.pop() {
         let mut names = vec![];
         let listed = list(&folder, |name, _| {
@@ -250,7 +261,7 @@ fn renew_below(dir: &File) -> Result<bool> {
         complete &= listed.is_ok();
         for name in names {
             let mut renew = || -> Result<()> {
-                let obj = Object::inspect(&folder, crate::native::listed(&name).as_ref())?;
+                let obj = inspect(&folder, &name)?;
                 // Never go through a link or junction.
                 if !(obj.meta.is_dir() || obj.meta.is_file()) {
                     return Ok(());
@@ -261,7 +272,7 @@ fn renew_below(dir: &File) -> Result<bool> {
                 }
                 own.store(&obj.handle)?;
                 if obj.meta.is_dir() {
-                    folders.push(again(&obj.handle, FILE_LIST_DIRECTORY)?);
+                    folders.push(open(&obj.handle)?);
                 }
                 Ok(())
             };
@@ -457,10 +468,15 @@ impl Acl {
         Self::new(audit, live.protected, rows.collect::<Result<_>>()?)
     }
     fn new(audit: bool, protected: bool, rows: Vec<Row>) -> Result<Self> {
+        let rules: Vec<Vec<u8>> = rows.iter().map(encode).collect::<Result<_>>()?;
+        let len = size_of::<ACL>() + rules.iter().map(Vec::len).sum::<usize>();
+        if len > u16::MAX.into() {
+            return Err("more than the 64 KiB of rules that Windows can hold".into());
+        }
         Ok(Self {
             audit,
             protected,
-            rules: Some(rows.iter().map(encode).collect::<Result<_>>()?),
+            rules: Some(rules),
         })
     }
     pub(super) fn compile(
@@ -598,6 +614,24 @@ pub fn set_owner(f: &File, before: &Sid, after: &Sid) -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn a_list_that_is_too_long_is_refused_by_name() -> Result<()> {
+    let row = || -> Result<Row> {
+        Ok(Entry {
+            principal: Sid::new("S-1-1-0".into())?,
+            action: Action::Allow,
+            mask: convert(FILE_GENERIC_READ, false)?,
+            flags: 0,
+        })
+    };
+    // Each rule needs 20 bytes and the list 8 more. Leave some room, as the owner
+    // and group can count too.
+    let list = |n| Acl::new(false, true, (0..n).map(|_| row()).collect::<Result<_>>()?);
+    let file = tempfile::NamedTempFile::new()?;
+    list(3200)?.store(file.as_file())?;
+    assert!(list(3277).unwrap_err().to_string().contains("64 KiB"));
+    Ok(())
+}
 #[test]
 fn a_rule_with_a_condition_does_not_stop_save() -> Result<()> {
     let dir = tempfile::tempdir()?;

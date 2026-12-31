@@ -8,7 +8,7 @@ use crate::{
     permissions::ACCESS,
     report::denied,
 };
-use std::{fs::File, io, os::unix::fs::MetadataExt};
+use std::{fs::File, os::unix::fs::MetadataExt};
 
 pub struct Restore {
     file: File,
@@ -18,6 +18,13 @@ pub struct Restore {
 }
 impl Restore {
     pub fn finish(&mut self) -> Result<()> {
+        // On FreeBSD this run may have given a folder its recorded rules already, for
+        // what is made in it. They replaced the temporary mode, so there is nothing
+        // to take back, and the old mode could lock this run out again.
+        if self.active && attribute(&self.file, ACCESS)?.is_some_and(|acl| acl.is_empty()) {
+            self.active = false;
+            return Ok(());
+        }
         change_mode(&self.file, self.mode)?;
         if self.file.metadata()?.mode() & 0o7777 != self.mode {
             return Err("temporary access cleanup verification failed".into());
@@ -94,7 +101,7 @@ pub fn grant(obj: &Object, rights: u32) -> Result<Restore> {
 pub fn open(obj: &Object) -> Result<File> {
     match obj.reopen() {
         Ok(f) => return Ok(f),
-        Err(err) if err.kind() == io::ErrorKind::PermissionDenied => (),
+        Err(err) if denied(&err) => (),
         Err(err) => return Err(err.into()),
     }
     if obj.now()?.mode != obj.meta.mode {

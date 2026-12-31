@@ -51,6 +51,8 @@ struct Tree {
     mounts: std::cell::RefCell<HashSet<PathBuf>>,
     conflicted: bool,
     temporary: bool,
+    /// The modes of folders that are only open for this run.
+    opened: std::cell::RefCell<HashMap<PathBuf, u32>>,
     retained: std::cell::RefCell<HashMap<PathBuf, Evidence>>,
     ignore_rules: std::cell::RefCell<selection::Rules>,
     ignore_decisions: std::cell::RefCell<Vec<(PathBuf, bool)>>,
@@ -159,7 +161,8 @@ pub fn run(m: &Metastore, paths: &[PathBuf], task: Task, invalid: &mut bool) -> 
     } else {
         Index::read(dir, selection::Discovery::Storage(dest.reserved[0].clone()))?
     };
-    if index.conflicted_snapshot(&dest.reserved[0]) {
+    // Only `dump` with paths does not read it.
+    if !live && index.conflicted_snapshot(&dest.reserved[0]) {
         return Err("the snapshot has a merge conflict".into());
     }
     let root = open_directory(dir)?;
@@ -178,6 +181,7 @@ pub fn run(m: &Metastore, paths: &[PathBuf], task: Task, invalid: &mut bool) -> 
         ignore_rules: Default::default(),
         ignore_decisions: Default::default(),
         retained: Default::default(),
+        opened: Default::default(),
         index,
         exclude: selection::patterns(&h.ignore)?,
         accounts,
