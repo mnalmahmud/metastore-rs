@@ -955,6 +955,33 @@ fn nothing_is_said_twice_or_left_empty() {
     }
 }
 #[test]
+fn hard_links_keep_their_names_where_case_does_not_count() {
+    let t = Tree::new();
+    t.file("Foo", 0o600);
+    if !t.path("foo").exists() {
+        return;
+    }
+    fs::hard_link(t.path("Foo"), t.path("Bar")).unwrap();
+    let row = |name: &str| format!(r#"{{"path":"{name}","type":"file","perms":"rw-r-----"}}"#);
+    let names = || {
+        let text = t.snapshot();
+        let rows = text.lines().skip(1);
+        let name = |row| serde_json::from_str::<serde_json::Value>(row).unwrap()["path"].clone();
+        rows.map(name).collect::<Vec<_>>()
+    };
+    t.record("", &[&row("foo")]);
+    t.run(0, &["save"]);
+    assert_eq!(names(), [".", "Bar", "foo", "item"]);
+    t.record("", &[&row("bar"), &row("foo")]);
+    t.run(0, &["restore"]);
+    assert_eq!(t.mode("Foo"), 0o640);
+    t.run(0, &["save"]);
+    assert_eq!(names(), [".", "bar", "foo", "item"]);
+    // These two are one file here.
+    t.record("", &[&row("Foo"), &row("foo")]);
+    assert!(stderr(&t.run(1, &["save"])).contains("spelling collision"));
+}
+#[test]
 fn names_of_one_file_are_restored_before_their_folders_close() {
     let t = Tree::new();
     for dir in ["one", "two"] {
@@ -2125,6 +2152,10 @@ fn hard_links_in_a_folder_that_cannot_be_listed() {
     write(&t, ".metadata", header);
     t.run(0, &["save"]);
     for (args, code) in [(["diff"], 1), (["save"], 0)] {
+        // These can only look into a folder that they may list.
+        if cfg!(any(target_os = "openbsd", target_os = "dragonfly")) && args == ["diff"] {
+            continue;
+        }
         t.chmod("d", 0o111);
         let out = t.command(EXE).args(args).output().unwrap();
         t.chmod("d", 0o755);

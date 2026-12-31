@@ -60,6 +60,8 @@ to build and test.
 - Only Linux and FreeBSD can open a file they may not read. Elsewhere such a
   file is known by its folder and name, so each step checks that the name still
   leads to the same file.
+- On OpenBSD and DragonFly BSD, nothing in a folder can be reached without
+  permission to list it. The others only need permission to enter.
 - On FreeBSD, attributes are read directly and not through the crate `xattr`. That
   turns "only root may look" into "there are none", and `restore` would trust it.
 - A list that must be simplified may name up to 32 users and eight groups. A longer
@@ -202,7 +204,8 @@ same answers. Wine cannot show this, as it turns the rules into Unix modes.
   used as a path, see `Entries::misread`.
 - Two recorded names for the same file, such as `a` and `A`, are refused by
   `spelling.rs`. It asks the file system, so names that do not exist yet are not
-  compared. Creating the second folder then fails.
+  compared. Creating the second folder then fails. Hard links in one folder are
+  the same file too, so there it compares the names without case.
 - `PathBuf::push` adds `\`. For a path in the tree use `relpath::push`.
 
 ### Between Unix and Windows

@@ -55,15 +55,26 @@ pub fn inherits_acl(dir: &File) -> Result<bool> {
     // The empty one is an NFSv4 list, which can also be for new files.
     Ok(attribute(dir, DEFAULT)?.is_some() || attribute(dir, ACCESS)?.is_some_and(|v| v.is_empty()))
 }
+/// Opens a folder that this process may enter but not list, only to look up names
+/// in it. The other BSDs have nothing like that.
+#[cfg(any(target_os = "freebsd", target_os = "macos"))]
+const SEARCH: Option<OFlags> = Some(OFlags::from_bits_retain(libc::O_SEARCH as _));
+#[cfg(not(any(target_os = "freebsd", target_os = "macos")))]
+const SEARCH: Option<OFlags> = None;
 pub fn parent(root: &File, path: &Path) -> io::Result<File> {
     let mut dir = root.try_clone()?;
     for component in path.parent().unwrap_or(Path::new(".")).components() {
         match component {
             std::path::Component::CurDir => continue,
             std::path::Component::Normal(name) => {
-                dir = open(&dir, Path::new(name), OFlags::DIRECTORY).map_err(|err| {
+                let name = Path::new(name);
+                let mut found = open(&dir, name, OFlags::DIRECTORY);
+                if let (Err(Errno::ACCESS), Some(flags)) = (&found, SEARCH) {
+                    found = open(&dir, name, OFlags::DIRECTORY | flags);
+                }
+                dir = found.map_err(|err| {
                     // Each system has another number for this. Use that of Linux.
-                    match evidence_at(&dir, Path::new(name)) {
+                    match evidence_at(&dir, name) {
                         Ok(found) if found.kind == libc::S_IFLNK as u32 => Errno::LOOP,
                         _ => err,
                     }
@@ -103,8 +114,8 @@ pub fn observe(handle: &File) -> io::Result<(Evidence, Observation)> {
 pub fn evidence_at(dir: &File, name: &Path) -> io::Result<Evidence> {
     Ok(read(&fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)?).0)
 }
-/// What the owner needs to reach the names in a directory. Each component
-/// is opened for reading.
+/// What the owner needs to reach the names in a directory. Not every system can
+/// open one without reading it.
 pub const ENTER: u32 = 0o500;
 pub fn change_mode(file: &File, mode: u32) -> Result<()> {
     let mode = Mode::from_raw_mode(mode as _);
