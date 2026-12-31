@@ -463,10 +463,10 @@ pub(super) fn reconcile(
 ) -> Result<usize> {
     let mut changed = 0;
     // Retained history follows the current list like everything else.
-    let mut narrowed = 0;
-    let mut recorded = |p: &Path, first: bool| -> Result<crate::entry::Entry> {
+    let narrowed = std::cell::Cell::new(0);
+    let recorded = |p: &Path, first: bool| -> Result<crate::entry::Entry> {
         let mut entry = old.load(p)?;
-        narrowed += usize::from(fields.trim(&mut entry));
+        narrowed.update(|n| n + usize::from(fields.trim(&mut entry)));
         if first {
             fields.mark_gaps(&mut entry);
         }
@@ -515,11 +515,12 @@ pub(super) fn reconcile(
         if !new.contains_key(p) {
             continue;
         }
+        let before = narrowed.get();
         let v = &recorded(p, false)?;
         let captured = new.load(p)?;
         let e = &mut captured.clone();
         if e.kind != v.kind {
-            changed += 1;
+            changed += usize::from(narrowed.get() == before);
             continue;
         }
         for role in Role::ALL {
@@ -603,12 +604,15 @@ pub(super) fn reconcile(
         }
         // What a line leaves out has more than one form here.
         let settled = |e: &Entry| Line::new(e.clone(), fields).entry(fields);
-        changed += usize::from(e != v && settled(e)? != settled(v)?);
+        let same = narrowed.get() != before || e == v || settled(e)? == settled(v)?;
+        changed += usize::from(!same);
         // The spool only grows, so do not write the same entry twice.
         if *e != captured {
             new.insert(p.to_owned(), e)?;
         }
     }
+    // Those lines change too.
+    let narrowed = narrowed.get();
     if narrowed != 0 {
         crate::report::notice!(
             "warning: {narrowed} {} what `fields` no longer lists",
@@ -621,5 +625,5 @@ pub(super) fn reconcile(
     }
     let added = new.keys().filter(|p| !old.contains_key(p)).count();
     let gone = old.keys().filter(|p| !new.contains_key(p)).count();
-    Ok(added + gone + changed)
+    Ok(added + gone + changed + narrowed)
 }

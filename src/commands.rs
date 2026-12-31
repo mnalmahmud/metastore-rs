@@ -161,7 +161,8 @@ pub fn run(m: &Metastore, paths: &[PathBuf], task: Task, invalid: &mut bool) -> 
     } else {
         Index::read(dir, selection::Discovery::Storage(dest.reserved[0].clone()))?
     };
-    if index.conflicted_snapshot(&dest.reserved[0]) {
+    // Only `dump` with paths does not read it.
+    if !live && index.conflicted_snapshot(&dest.reserved[0]) {
         return Err("the snapshot has a merge conflict".into());
     }
     let root = open_directory(dir)?;

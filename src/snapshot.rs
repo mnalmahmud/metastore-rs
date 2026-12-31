@@ -121,7 +121,10 @@ impl Header {
         struct Version {
             metastore: u64,
         }
-        let Ok(Version { metastore }) = serde_json::from_slice(line) else {
+        // A list such as [2] would count as a version too.
+        let object = line.trim_ascii_start().starts_with(b"{");
+        let Some(Version { metastore }) = serde_json::from_slice(line).ok().filter(|_| object)
+        else {
             return Err(FOREIGN.into());
         };
         if metastore != VERSION {
@@ -288,7 +291,7 @@ fn emit(mut sink: impl Write, record: &impl Serialize) -> Result<()> {
     Ok(())
 }
 /// How the index orders paths, for those that it cannot hold.
-fn order(a: &[u8], b: &[u8]) -> std::cmp::Ordering {
+pub fn order(a: &[u8], b: &[u8]) -> std::cmp::Ordering {
     let top = |raw: &[u8]| raw != b".";
     let parts = a.split(|c| *c == b'/').cmp(b.split(|c| *c == b'/'));
     top(a).cmp(&top(b)).then(parts)

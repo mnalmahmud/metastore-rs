@@ -191,7 +191,10 @@ impl Metastore {
         let _listening = report::listen(self.messages.clone());
         let mut invalid = false;
         commands::run(self, paths, task, &mut invalid).map_err(|err| Error {
-            kind: if invalid {
+            // A signal can also show up as the reason why one path failed.
+            kind: if Interrupts::check().is_err() {
+                ErrorKind::Interrupted
+            } else if invalid {
                 ErrorKind::Invalid
             } else if err.is::<report::Incomplete>() {
                 ErrorKind::Incomplete

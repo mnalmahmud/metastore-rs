@@ -239,6 +239,7 @@ fn invalid_headers_are_refused() {
         "MeTaSt00r3\0\0\0\0\0\0\0\0", // of the older program in C
         r#"{"git":true}"#,
         r#"{"metastore":2}"#,
+        "[1]",
         r#"{"metastore":1,"fields":["mode"]}"#,
         r#"{"metastore":1,"paths":[]}"#,
         r#"{"metastore":1,"paths":["../a"]}"#,
@@ -763,7 +764,7 @@ fn paths_limit_diff_and_apply() {
     let out = t.run(1, &["diff", "a-b", "./a/"]).stdout;
     assert_eq!(
         String::from_utf8(out).unwrap(),
-        "a-b/file\na/file\n-perms        rw-------\n+perms        rw-r--r--\na/extra/\n+dir\n"
+        "a/file\na-b/file\n-perms        rw-------\n+perms        rw-r--r--\na/extra/\n+dir\n"
     );
     t.run(0, &["restore", "--prune", "a"]);
     assert_eq!(t.mode("a/file"), 0o600);
@@ -1495,7 +1496,7 @@ fn rooted_paths_can_exceed_one_syscall_without_following_links() {
     t.run(1, &["dump", path.join("link/leaf").to_str().unwrap()]);
 }
 #[test]
-fn comparisons_merge_missing_and_present_names_in_byte_order() {
+fn missing_and_present_names_come_in_the_order_of_the_snapshot() {
     let t = Tree::new();
     let root = t.0.path();
     fs::create_dir(root.join("a")).unwrap();
@@ -1516,8 +1517,8 @@ fn comparisons_merge_missing_and_present_names_in_byte_order() {
         (row["path"].clone(), row["property"].clone())
     });
     let expected: [(serde_json::Value, serde_json::Value); 4] = [
-        ("a-b".into(), "missing".into()),
         ("a/b".into(), "perms".into()),
+        ("a-b".into(), "missing".into()),
         ("z".into(), "missing".into()),
         ("item".into(), "unrecorded".into()),
     ];

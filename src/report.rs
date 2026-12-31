@@ -164,6 +164,7 @@ pub struct Summary {
     /// `error` for what was not done, `warning` for anything else.
     level: &'static str,
     verbose: bool,
+    /// For each message, how many files there are and the last one.
     groups: RefCell<std::collections::BTreeMap<String, (usize, String)>>,
 }
 impl Summary {
@@ -178,11 +179,13 @@ impl Summary {
         if self.verbose {
             return notice!("{}: {}: {message}", self.level, display(path));
         }
-        self.groups
-            .borrow_mut()
-            .entry(message.to_string())
-            .or_insert_with(|| (0, display(path)))
-            .0 += 1;
+        let mut groups = self.groups.borrow_mut();
+        let (count, last) = groups.entry(message.to_string()).or_default();
+        let path = display(path);
+        // The same file can have the same problem in more than one place.
+        if *count == 0 || *last != path {
+            (*count, *last) = (*count + 1, path);
+        }
     }
 }
 impl Drop for Summary {

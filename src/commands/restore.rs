@@ -125,8 +125,11 @@ pub(super) fn restore(
                 Comparison::Present(id.ok_or("missing comparison identity")?),
             ));
         }
-        // Report in the byte order of the snapshot.
-        comparisons.sort_unstable_by_key(|(p, _)| p.as_os_str());
+        // Report in the order of the snapshot.
+        comparisons.sort_unstable_by(|(a, _), (b, _)| {
+            let [a, b] = [a, b].map(|p| p.as_os_str().as_encoded_bytes());
+            crate::snapshot::order(a, b)
+        });
         for (p, item) in comparisons {
             match item {
                 Comparison::Present(id) => run.execute(p, id)?,
@@ -154,7 +157,8 @@ pub(super) fn restore(
         (0, _) => return Ok(run.outcome),
         (failed, all) => format!(
             "{failed} of {} could not be {}",
-            crate::report::entries(all),
+            // A folder can fail before anything in it was counted.
+            crate::report::entries(all.max(failed)),
             if apply { "fully restored" } else { "compared" }
         ),
     };

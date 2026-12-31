@@ -186,7 +186,8 @@ git add .metadata
 
 The names are those of the snapshot, and `null` means that there is no value. The
 property is `missing` for a path that does not exist, `type` if it is no longer a
-file or no longer a folder, and `unrecorded` if it is not in the snapshot.
+file or no longer a folder, and `unrecorded` if it is not in the snapshot. With
+`--prune`, it is `extra` for an empty folder that `restore --prune` would remove.
 
 ## File times
 
