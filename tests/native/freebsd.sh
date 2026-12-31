@@ -191,5 +191,23 @@ for list in kept lost; do
     getfacl -n shared | cmp - expected
     test -d shared/new
 done
+# Without root, a closed folder is opened for this run. The rules it gets for what
+# is made in it must stay, and its old mode must not close it again.
+zfs set aclmode=passthrough metatest
+mkdir mine
+cd mine
+mkdir closed closed/new
+chmod 750 closed
+setfacl -a 0 'user:103:r:fd:allow' closed
+printf '%s\n' '{"metastore":1,"fields":["perms"]}' >.metadata
+/metastore save
+getfacl -qn closed >../expected
+rmdir closed/new
+setfacl -b closed
+chmod 0 closed
+chown -R 1234:1234 .
+chroot -u 1234 -g 1234 / /bin/sh -c 'cd /tmp/pool/mine && /metastore restore && /metastore diff'
+getfacl -qn closed | cmp - ../expected
+test -d closed/new
 cd /tmp
 zpool destroy metatest

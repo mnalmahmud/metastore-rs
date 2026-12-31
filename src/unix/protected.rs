@@ -18,6 +18,13 @@ pub struct Restore {
 }
 impl Restore {
     pub fn finish(&mut self) -> Result<()> {
+        // On FreeBSD this run may have given a folder its recorded rules already, for
+        // what is made in it. They replaced the temporary mode, so there is nothing
+        // to take back, and the old mode could lock this run out again.
+        if self.active && attribute(&self.file, ACCESS)?.is_some_and(|acl| acl.is_empty()) {
+            self.active = false;
+            return Ok(());
+        }
         change_mode(&self.file, self.mode)?;
         if self.file.metadata()?.mode() & 0o7777 != self.mode {
             return Err("temporary access cleanup verification failed".into());
