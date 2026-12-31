@@ -98,7 +98,8 @@ All have file flags. Only Linux has project IDs.
 
 Pull requests are tested by `ci.yml`. A rule on GitHub only lets commits into
 `main` after its check `passed` succeeded for them, so nothing runs on `main`
-itself. If only texts changed, just the quick checks run. Tags are built by
+itself. `ci.yml` skips the systems that a change cannot reach: `src/windows` is
+only tested on Windows, and texts only get the quick checks. Tags are built by
 `release.yml`, which does not test again.
 
 1. Choose the version from the commits since the last release, see

@@ -20,8 +20,9 @@ Windows or a Samba drive: see [Not done yet](DEVELOPMENT.md#not-done-yet).
 4. Make the change, with a test that fails without it.
 5. Run the checks, and open a pull request that says why the change is needed and
    what you could not test.
-6. CI tests it on every system. It can only be merged after the check `passed`, and
-   when it is up to date: if `main` has moved on, rebase your branch.
+6. CI tests it on every system that it can change. It can only be merged after the
+   check `passed`, and when it is up to date: if `main` has moved on, rebase your
+   branch.
 
 You may use AI tools. Say so in the pull request, and only send what you have read,
 understood and tried yourself.
