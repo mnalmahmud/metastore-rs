@@ -194,13 +194,13 @@ impl Metastore {
     }
     fn run(&self, paths: &[PathBuf], task: commands::Task) -> std::result::Result<Outcome, Error> {
         let _listening = report::listen(self.messages.clone());
-        let mut invalid = false;
-        commands::run(self, paths, task, &mut invalid).map_err(|err| Error {
+        let mut kind = None;
+        commands::run(self, paths, task, &mut kind).map_err(|err| Error {
             // A signal can also show up as the reason why one path failed.
             kind: if Interrupts::check().is_err() {
                 ErrorKind::Interrupted
-            } else if invalid {
-                ErrorKind::Invalid
+            } else if let Some(kind) = kind {
+                kind
             } else if err.is::<report::Incomplete>() {
                 ErrorKind::Incomplete
             } else if err
@@ -232,6 +232,8 @@ pub struct Error {
 pub enum ErrorKind {
     /// The snapshot or the paths are not valid. Nothing was changed.
     Invalid,
+    /// There is no snapshot yet. Call [`Metastore::save`] first.
+    NoSnapshot,
     /// Some paths were refused and the messages name them. The others are done.
     Incomplete,
     /// A signal arrived, see [`Interrupts`]. Part of the work can be done.

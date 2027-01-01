@@ -4,7 +4,7 @@ mod directories;
 mod restore;
 mod tree;
 use crate::{
-    Metastore, Outcome, Restore, Result,
+    ErrorKind, Metastore, Outcome, Restore, Result,
     accounts::SystemAccounts,
     binding::{Binding, Evidence, Folder},
     difference::Difference,
@@ -97,11 +97,20 @@ fn above<'a>(dir: &'a Path, file: &Path) -> Option<&'a Path> {
     let mut parents = dir.ancestors().skip(1).take_while(|q| q.starts_with(top));
     parents.find(|q| q.join(file).is_file())
 }
-pub fn run(m: &Metastore, paths: &[PathBuf], task: Task, invalid: &mut bool) -> Result<Outcome> {
+/// `kind` is what an error means, if that is known here.
+pub fn run(
+    m: &Metastore,
+    paths: &[PathBuf],
+    task: Task,
+    kind: &mut Option<ErrorKind>,
+) -> Result<Outcome> {
     let save = matches!(task, Task::Save);
     let dump = matches!(task, Task::Dump(_));
     let live = dump && !paths.is_empty();
-    let dir = &m.dir.canonicalize()?;
+    let dir = &m
+        .dir
+        .canonicalize()
+        .map_err(|err| format!("{}: {err}", display(&m.dir)))?;
     let shown = display(&m.file);
     if !live
         && !dir.join(&m.file).try_exists()?
@@ -116,14 +125,14 @@ pub fn run(m: &Metastore, paths: &[PathBuf], task: Task, invalid: &mut bool) -> 
         .map_err(|err| format!("{}: {err}", display(&m.file)))?;
     let input = if live { None } else { dest.original.as_ref() };
     if input.is_none() && !live && !save {
+        *kind = Some(ErrorKind::NoSnapshot);
         return Err(format!("no {shown} here, run `metastore save` first").into());
     }
     let notes = crate::report::Summary::new(Level::Warning, m.verbose);
     let (mut h, mut entries) = match input {
         // Only wrong contents make it invalid.
-        Some(data) => {
-            parse(BufReader::new(data)).inspect_err(|err| *invalid = err.is::<InvalidRecord>())?
-        }
+        Some(data) => parse(BufReader::new(data))
+            .inspect_err(|err| *kind = err.is::<InvalidRecord>().then_some(ErrorKind::Invalid))?,
         None => (Header::new(false), Entries::new()),
     };
     let task = match task {
@@ -132,7 +141,8 @@ pub fn run(m: &Metastore, paths: &[PathBuf], task: Task, invalid: &mut bool) -> 
         }
         task => task,
     };
-    let roots = crate::relpath::command_roots(paths).inspect_err(|_| *invalid = true)?;
+    let roots =
+        crate::relpath::command_roots(paths).inspect_err(|_| *kind = Some(ErrorKind::Invalid))?;
     let scope = if roots.is_empty() {
         h.paths.clone()
     } else {
@@ -144,7 +154,7 @@ pub fn run(m: &Metastore, paths: &[PathBuf], task: Task, invalid: &mut bool) -> 
         } else {
             entries = entries
                 .within(&roots, dir)
-                .inspect_err(|_| *invalid = true)?;
+                .inspect_err(|_| *kind = Some(ErrorKind::Invalid))?;
         }
         roots
     };

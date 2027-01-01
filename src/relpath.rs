@@ -79,13 +79,18 @@ impl RelPath {
                     }
                     bytes.extend_from_slice(name.as_encoded_bytes());
                 }
-                _ => return Err("invalid relative path".into()),
+                _ => {
+                    let path = crate::snapshot::display(path);
+                    let reason = "must be in this folder and relative to it";
+                    return Err(format!("{path}: {reason}").into());
+                }
             }
         }
         if bytes.is_empty() {
             bytes.push(b'.');
         }
         Self::strict(bytes)
+            .map_err(|err| format!("{}: {err}", crate::snapshot::display(path)).into())
     }
 
     pub fn into_path(self) -> PathBuf {
@@ -116,7 +121,7 @@ pub fn command_roots(args: &[PathBuf]) -> Result<Vec<PathBuf>> {
         .iter()
         .map(|arg| {
             if arg.is_empty() {
-                return Err("empty selection root".into());
+                return Err("a path is empty".into());
             }
             RelPath::normalize(arg)
         })

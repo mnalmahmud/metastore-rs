@@ -16,6 +16,12 @@ fn library_works_on_any_directory_and_reports_to_its_caller() {
     let heard = Arc::new(Mutex::new(Vec::<Message>::new()));
     let listener = heard.clone();
     let mut m = Metastore::new(t.0.path(), move |s| listener.lock().unwrap().push(s));
+    let err = m.diff(&[], Restore::default(), |_| Ok(())).unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::NoSnapshot);
+    let absent = Metastore::new(t.path("absent"), |_| ());
+    let err = absent.save(&[]).unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::Failed);
+    assert!(err.to_string().contains("absent: "), "{err}");
     // The folder and the file in it.
     let saved = m.save(&[]).unwrap();
     assert_eq!((saved.entries, saved.changed), (2, 2));
@@ -74,8 +80,16 @@ fn library_works_on_any_directory_and_reports_to_its_caller() {
     shared(&m);
     let err = m.restore(&["typo".into()], Restore::default()).unwrap_err();
     assert_eq!(err.kind(), ErrorKind::Invalid);
+    for outside in [t.path("item"), "../item".into()] {
+        let err = m.restore(std::slice::from_ref(&outside), Restore::default());
+        let err = err.unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::Invalid);
+        let name = outside.to_str().unwrap();
+        assert!(err.to_string().starts_with(name), "{err}");
+    }
     m.file = "absent".into();
-    assert_eq!(m.dump(&[], vec![]).unwrap_err().kind(), ErrorKind::Failed);
+    let err = m.dump(&[], vec![]).unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::NoSnapshot);
 
     // So do lines that lose a field, each of them once.
     m.file = "narrow".into();
