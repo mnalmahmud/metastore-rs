@@ -164,7 +164,7 @@ jobs:
       - *upload
 
   bsd:
-    name: bsd (${{ matrix.name }})
+    name: bsd (${{ matrix.bsd }})
     needs: prepare
     strategy:
       matrix:
