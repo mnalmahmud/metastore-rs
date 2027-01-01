@@ -9,11 +9,16 @@ trait Key {
 }
 fn key(p: &Path) -> &[u8] {
     let raw = p.as_os_str().as_encoded_bytes();
+    if raw == b"." { b"" } else { raw }
+}
+/// Look at a path once, not at each of the many comparisons.
+fn normal(p: &Path) -> &Path {
+    let raw = p.as_os_str().as_encoded_bytes();
     debug_assert!(
         !raw.starts_with(b"./") && !raw.ends_with(b"/") && !raw.windows(2).any(|w| w == b"//"),
         "unnormalized path {p:?}"
     );
-    if raw == b"." { b"" } else { raw }
+    p
 }
 impl Key for &Path {
     fn bytes(&self) -> &[u8] {
@@ -87,28 +92,30 @@ impl<V> Paths<V> {
         self.0.len()
     }
     pub fn get(&self, p: &Path) -> Option<&V> {
-        self.0.get(&p as &dyn Key)
+        self.0.get(&normal(p) as &dyn Key)
     }
     pub fn contains_key(&self, p: &Path) -> bool {
-        self.0.contains_key(&p as &dyn Key)
+        self.0.contains_key(&normal(p) as &dyn Key)
     }
     pub fn iter(&self) -> impl DoubleEndedIterator<Item = (&Path, &V)> + ExactSizeIterator {
         self.0.iter().map(|(k, v)| (&*k.0, v))
     }
     pub fn descendants<'a>(&'a self, p: &'a Path) -> impl Iterator<Item = (&'a Path, &'a V)> {
         self.0
-            .range::<dyn Key, _>((Bound::Excluded(&p as &dyn Key), Bound::Unbounded))
+            .range::<dyn Key, _>((Bound::Excluded(&normal(p) as &dyn Key), Bound::Unbounded))
             .take_while(move |(q, _)| q.0.starts_with(p))
             .map(|(q, v)| (&*q.0, v))
     }
     pub fn has_descendant(&self, p: &Path) -> bool {
         self.0
-            .range::<dyn Key, _>((Bound::Included(&p as &dyn Key), Bound::Unbounded))
+            .range::<dyn Key, _>((Bound::Included(&normal(p) as &dyn Key), Bound::Unbounded))
             .next()
             .is_some_and(|(q, _)| q.0.starts_with(p))
     }
     pub fn insert(&mut self, p: impl Into<Box<Path>>, value: V) {
-        self.0.insert(Stored(p.into()), value);
+        let p = p.into();
+        normal(&p);
+        self.0.insert(Stored(p), value);
     }
 }
 #[cfg(test)]

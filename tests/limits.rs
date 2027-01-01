@@ -16,6 +16,9 @@ const FEW_FILES: Limit = (Resource::Nofile, 16);
 // Address space, of which mimalloc reserves more than it uses.
 const LITTLE_MEMORY: Limit = if cfg!(target_env = "musl") {
     (Resource::As, 160 << 20)
+} else if cfg!(debug_assertions) {
+    // The program itself is larger.
+    (Resource::As, 64 << 20)
 } else {
     (Resource::As, 48 << 20)
 };
