@@ -3,9 +3,9 @@
 mod accounts;
 #[allow(unsafe_code)]
 pub mod flags;
+pub mod lent_access;
 #[allow(unsafe_code)]
 pub mod native;
-pub mod protected;
 #[allow(unsafe_code)]
 pub mod rules;
 #[allow(unsafe_code)]

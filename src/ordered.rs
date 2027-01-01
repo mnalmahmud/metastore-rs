@@ -1,9 +1,9 @@
 #![forbid(unsafe_code)]
 //! Rules as the bits that each system uses for them.
-pub use crate::policy::Action;
+pub use crate::permissions::Action;
 use crate::{
     Result,
-    policy::{Events, Inherit, Operations, Rule, Subject},
+    permissions::{Events, Inherit, Operations, Rule, Subject},
     rules::Acl,
 };
 use std::fs::File;
@@ -60,12 +60,12 @@ pub fn replace<P>(rows: &mut Vec<Entry<P>>, audit: bool, incoming: Vec<Entry<P>>
 }
 /// One access list before and after.
 #[derive(PartialEq, Eq)]
-pub struct Change {
+pub struct ListChange {
     before: Acl,
     after: Acl,
     dir: bool,
 }
-impl Change {
+impl ListChange {
     pub fn new(before: Acl, after: Acl, dir: bool) -> Option<Self> {
         (before != after).then_some(Self { before, after, dir })
     }
@@ -209,7 +209,7 @@ impl Dialect {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::perms::sample::rule;
+    use crate::perms_json::sample::rule;
     use serde_json::json;
     #[test]
     fn replacing_a_family_preserves_interleaved_unmanaged_entries() -> Result<()> {

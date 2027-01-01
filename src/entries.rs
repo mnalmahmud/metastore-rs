@@ -20,7 +20,7 @@ struct Slot {
     offset: u64,
     len: usize,
     kind: Kind,
-    protected: bool,
+    private: bool,
 }
 pub struct Entries {
     index: crate::path_index::Paths<Slot>,
@@ -28,6 +28,8 @@ pub struct Entries {
     misread: Vec<Entry>,
     /// The folders above, if these are only some of the entries.
     above: Vec<Entry>,
+    /// How many lines the first one leaves out.
+    pub left_out: usize,
     data: Mutex<Spool>,
 }
 struct Spool {
@@ -45,6 +47,7 @@ impl Entries {
             index: Default::default(),
             misread: vec![],
             above: vec![],
+            left_out: 0,
             data: Mutex::new(Spool {
                 file: spooled_tempfile(limit),
                 end: 0,
@@ -67,8 +70,8 @@ impl Entries {
     pub fn directory(&self, p: &Path) -> bool {
         self.kind(p) == Some(Kind::Dir)
     }
-    pub fn protected(&self) -> bool {
-        self.index.iter().any(|(_, s)| s.protected) || self.misread.iter().any(protects)
+    pub fn has_private(&self) -> bool {
+        self.index.iter().any(|(_, s)| s.private) || self.misread.iter().any(is_private)
     }
     pub fn load(&self, p: &Path) -> Result<Entry> {
         Interrupts::check()?;
@@ -150,7 +153,7 @@ impl Entries {
     }
     pub fn insert(&mut self, p: PathBuf, e: &Entry) -> Result<()> {
         Interrupts::check()?;
-        let protected = protects(e);
+        let private = is_private(e);
         let data = self.data.get_mut().map_err(|_| "entry spool unavailable")?;
         let bytes = serde_json::to_vec(e)?;
         let offset = data.end;
@@ -168,13 +171,13 @@ impl Entries {
                 offset,
                 len: bytes.len(),
                 kind: e.kind,
-                protected,
+                private,
             },
         );
         Ok(())
     }
 }
-fn protects(e: &Entry) -> bool {
+fn is_private(e: &Entry) -> bool {
     // Confirmed absence of capabilities reveals nothing privileged.
     e.security.labels.values().any(Option::is_some)
         || e.windows.iter().chain(&e.permissions).any(|v| v.logs())
@@ -213,20 +216,20 @@ mod tests {
             entries.insert(path.into(), &entry(path, kind)?)?;
         }
         assert!(entries.data.lock().unwrap().file.is_rolled());
-        assert!(!entries.protected());
+        assert!(!entries.has_private());
         let mut changed = entry("a/b", Kind::File)?;
         let values = [(b"a".to_vec(), vec![0])].into();
         changed
             .xattrs
             .insert(Space::Trusted, Namespace::partial(values)?);
         entries.insert("a/b".into(), &changed)?;
-        assert!(entries.protected());
+        assert!(entries.has_private());
         // Only root sees what is logged.
         let mut logged = entry("a", Kind::Dir)?;
-        logged.permissions = Some(crate::perms::sample::unix(serde_json::json!([
+        logged.permissions = Some(crate::perms_json::sample::unix(serde_json::json!([
             {"who":"everyone","log":["read"],"on":["success"]}, "rwx------"
         ])));
-        assert!(protects(&logged));
+        assert!(is_private(&logged));
         let mut dump = vec![];
         crate::snapshot::write(
             &crate::snapshot::Header::new(false),

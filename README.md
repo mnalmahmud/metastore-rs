@@ -100,6 +100,7 @@ If `restore` exits 1, a commit stops or `git checkout` loses the permissions, se
 
 - [Manual](docs/manual.md): what each system can save, Git, scripts, Windows, limits
 - [Snapshot format](docs/snapshot-format.md): choose what is saved, leave files out
+- [Library](https://docs.rs/metastore-rs): use Metastore in a Rust program
 - [Contributing](https://github.com/mnalmahmud/metastore-rs/blob/main/CONTRIBUTING.md): build, test and change Metastore
 - [Security](https://github.com/mnalmahmud/metastore-rs/blob/main/SECURITY.md): report a security problem
 

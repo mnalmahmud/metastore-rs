@@ -9,8 +9,8 @@ use crate::{
     identity::Role,
     inspection::Notice,
     native::Object,
-    permissions::{ACCESS, DEFAULT, decode_acl},
-    policy::Permissions,
+    permission_plan::{ACCESS, DEFAULT, decode_acl},
+    permissions::Permissions,
     security::Label,
     snapshot::Entries,
     time::Time,
@@ -18,8 +18,8 @@ use crate::{
 use std::path::Path;
 
 pub fn capture(
-    obj: &Object,
     p: &Path,
+    obj: &Object,
     a: &SystemAccounts,
     history: &Entries,
     fields: Fields,

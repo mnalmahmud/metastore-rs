@@ -1,6 +1,6 @@
 //! Accounts with another name on another system.
 #![forbid(unsafe_code)]
-use crate::bytes::Name;
+use crate::{bytes::Name, identity::Role};
 use serde::{Deserialize, Deserializer, Serialize, de::Error};
 use std::collections::HashSet;
 
@@ -42,20 +42,32 @@ fn names<'de, D: Deserializer<'de>>(d: D) -> Result<Names, D::Error> {
     Ok(lists)
 }
 impl Aliases {
-    fn others(&self, group: bool, name: &Name) -> impl Iterator<Item = &Name> {
-        let lists = if group { &self.groups } else { &self.users };
-        let names = lists
+    fn names(&self, role: Role) -> &[Vec<Name>] {
+        match role {
+            Role::Owner => &self.users,
+            Role::Group => &self.groups,
+            Role::Project => &[],
+        }
+    }
+    fn others(&self, role: Role, name: &Name) -> impl Iterator<Item = &Name> {
+        let names = self
+            .names(role)
             .iter()
             .find(|names| names.iter().any(|n| same(n, name)));
         names.into_iter().flatten().filter(move |n| !same(n, name))
     }
+    /// All lists, written as in the snapshot.
+    pub fn lists(&self, role: Role) -> Vec<Vec<String>> {
+        let encode = |names: &Vec<Name>| names.iter().map(|n| n.encode()).collect();
+        self.names(role).iter().map(encode).collect()
+    }
     /// What else this account is called on Unix.
-    pub fn on_unix(&self, group: bool, name: &Name) -> impl Iterator<Item = &Name> {
-        self.others(group, name).filter(|name| !windows(name))
+    pub fn on_unix(&self, role: Role, name: &Name) -> impl Iterator<Item = &Name> {
+        self.others(role, name).filter(|name| !windows(name))
     }
     #[cfg(any(windows, test))]
-    pub fn on_windows(&self, group: bool, name: &Name) -> impl Iterator<Item = &Name> {
-        self.others(group, name).filter(|name| windows(name))
+    pub fn on_windows(&self, role: Role, name: &Name) -> impl Iterator<Item = &Name> {
+        self.others(role, name).filter(|name| windows(name))
     }
 }
 #[cfg(test)]
@@ -69,14 +81,18 @@ mod tests {
         let aliases: Aliases = serde_json::from_str(text)?;
         assert_eq!(serde_json::to_string(&aliases)?, text);
         let name = |text: &str| Name::try_from(RawBytes::from(text)).unwrap();
-        let unix = |group, text| Vec::from_iter(aliases.on_unix(group, &name(text)).cloned());
-        let windows = |group, text| Vec::from_iter(aliases.on_windows(group, &name(text)).cloned());
-        assert_eq!(unix(false, "corp\\WEB"), [name("www"), name("http")]);
-        assert_eq!(unix(false, "www"), [name("http")]);
-        assert_eq!(windows(false, "http"), [name("CORP\\Web")]);
-        assert_eq!(windows(true, "web"), [name("BUILTIN\\IIS_IUSRS")]);
-        for (group, text) in [(true, "corp\\web"), (true, "www"), (false, "WWW")] {
-            assert!(unix(group, text).is_empty(), "{text}");
+        let unix = |role, text| Vec::from_iter(aliases.on_unix(role, &name(text)).cloned());
+        let windows = |role, text| Vec::from_iter(aliases.on_windows(role, &name(text)).cloned());
+        assert_eq!(unix(Role::Owner, "corp\\WEB"), [name("www"), name("http")]);
+        assert_eq!(unix(Role::Owner, "www"), [name("http")]);
+        assert_eq!(windows(Role::Owner, "http"), [name("CORP\\Web")]);
+        assert_eq!(windows(Role::Group, "web"), [name("BUILTIN\\IIS_IUSRS")]);
+        for (role, text) in [
+            (Role::Group, "corp\\web"),
+            (Role::Group, "www"),
+            (Role::Owner, "WWW"),
+        ] {
+            assert!(unix(role, text).is_empty(), "{text}");
         }
         for wrong in [
             r#"{"users":[["a"]]}"#,

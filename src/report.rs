@@ -1,7 +1,40 @@
 //! What the user is told about changes and refusals.
 #![forbid(unsafe_code)]
-use crate::snapshot::display;
-use std::{cell::RefCell, path::Path, sync::Arc};
+use crate::{difference::Property, snapshot::display};
+use std::{
+    cell::RefCell,
+    fmt,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+/// What happened to a file, or to the command as a whole. It is shown as `PATH: TEXT`,
+/// with the path as [`crate::escape`] writes it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Message {
+    /// The file it is about, relative to the top of the tree, if it is about one.
+    pub path: Option<PathBuf>,
+    /// What there is to say, in one line. Files with the same problem have the same
+    /// text, so they can be counted.
+    pub text: String,
+}
+impl Message {
+    pub(crate) fn new(path: Option<&Path>, text: impl fmt::Display) -> Self {
+        Self {
+            path: path.map(Into::into),
+            text: text.to_string(),
+        }
+    }
+}
+impl fmt::Display for Message {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(path) = &self.path {
+            write!(f, "{}: ", display(path))?;
+        }
+        f.write_str(&self.text)
+    }
+}
 /// Who may do what others may not.
 pub const ROOT: &str = if cfg!(windows) {
     "an administrator"
@@ -27,20 +60,23 @@ pub enum Component {
 }
 impl Component {
     /// The field of the snapshot that holds it.
-    pub fn label(self) -> &'static str {
+    pub fn property(self) -> Property {
         match self {
-            Self::Owner if cfg!(windows) => "windows_owner",
-            Self::Owner => "owner",
-            Self::Group => "group",
-            Self::Perms if cfg!(windows) => "windows_perms",
-            Self::Perms => "perms",
-            Self::Default => "default",
-            Self::Xattrs => "xattrs",
-            Self::Flags => "flags",
-            Self::Caps => "caps",
-            Self::Project => "project",
-            Self::Time => "time",
+            Self::Owner if cfg!(windows) => Property::WindowsOwner,
+            Self::Owner => Property::Owner,
+            Self::Group => Property::Group,
+            Self::Perms if cfg!(windows) => Property::WindowsPerms,
+            Self::Perms => Property::Perms,
+            Self::Default => Property::Default,
+            Self::Xattrs => Property::Xattrs,
+            Self::Flags => Property::Flags,
+            Self::Caps => Property::Caps,
+            Self::Project => Property::Project,
+            Self::Time => Property::Time,
         }
+    }
+    pub fn label(self) -> &'static str {
+        self.property().as_str()
     }
 }
 /// Some paths were refused. Their messages were already reported.
@@ -48,38 +84,61 @@ impl Component {
 #[error("{0}")]
 pub struct Incomplete(pub String);
 
-type Listener = Arc<dyn Fn(&str) + Send + Sync>;
+pub type Listener = Arc<dyn Fn(Message) + Send + Sync>;
+struct Talk {
+    listener: Listener,
+    /// What was not done. The command passes it on in its error.
+    failures: Vec<Message>,
+}
 thread_local! {
     // Cleanup code also has something to say and has no caller to tell.
     // Worker threads return their notices, so one per command is enough.
-    static LISTENER: RefCell<Option<Listener>> = const { RefCell::new(None) };
+    static TALK: RefCell<Option<Talk>> = const { RefCell::new(None) };
 }
 /// Puts the previous listener back when the command ends.
-pub struct Listening(Option<Listener>);
+pub struct Listening(Option<Talk>);
 pub fn listen(listener: Listener) -> Listening {
-    Listening(LISTENER.replace(Some(listener)))
+    let failures = vec![];
+    Listening(TALK.replace(Some(Talk { listener, failures })))
+}
+impl Listening {
+    /// What failed so far.
+    pub fn failures(&self) -> Vec<Message> {
+        TALK.with_borrow_mut(|talk| talk.as_mut().map(|talk| std::mem::take(&mut talk.failures)))
+            .unwrap_or_default()
+    }
 }
 impl Drop for Listening {
     fn drop(&mut self) {
-        LISTENER.set(self.0.take());
+        TALK.set(self.0.take());
     }
 }
-pub fn diagnostic(args: std::fmt::Arguments<'_>) {
-    let listener = LISTENER.with_borrow(Clone::clone);
+/// Tell the caller at once about something that does not make the command fail.
+pub fn warn(path: Option<&Path>, text: impl fmt::Display) {
+    let listener = TALK.with_borrow(|talk| talk.as_ref().map(|talk| talk.listener.clone()));
     if let Some(listener) = listener {
-        listener(&args.to_string());
+        listener(Message::new(path, text));
     }
 }
-/// Starts with `error: ` or `warning: `, like the messages of [`Summary`].
-macro_rules! notice {
-    ($($arg:tt)*) => { crate::report::diagnostic(format_args!($($arg)*)) };
+/// Something was not done, so the command does not succeed.
+pub fn fail(path: Option<&Path>, text: impl fmt::Display) {
+    let message = Message::new(path, text);
+    TALK.with_borrow_mut(|talk| {
+        if let Some(talk) = talk {
+            // The same file can have the same problem in more than one place.
+            let same = |m: &&Message| m.path == message.path;
+            let mut earlier = talk.failures.iter().rev().take_while(same);
+            if !earlier.any(|m| *m == message) {
+                talk.failures.push(message);
+            }
+        }
+    });
 }
-pub(crate) use notice;
 
 #[derive(Clone, Copy)]
 pub enum Stage {
     Inspect,
-    Aliases,
+    HardLinks,
     Preflight,
     Create,
     Execute,
@@ -89,7 +148,7 @@ impl Stage {
     fn label(self) -> &'static str {
         match self {
             Self::Inspect => "cannot be checked",
-            Self::Aliases => "the snapshot disagrees about its hard links",
+            Self::HardLinks => "the snapshot disagrees about its hard links",
             Self::Preflight => "cannot be changed",
             Self::Create => "cannot be created",
             Self::Execute => "not fully restored",
@@ -131,7 +190,7 @@ pub struct Problem {
     message: String,
 }
 impl Problem {
-    pub fn new(component: Component, reason: impl std::fmt::Display) -> Self {
+    pub fn new(component: Component, reason: impl fmt::Display) -> Self {
         Self {
             component,
             message: format!("{}: {reason}", component.label()),
@@ -152,73 +211,25 @@ impl Problem {
         }
     }
 }
-impl std::fmt::Display for Problem {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for Problem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.message)
     }
 }
 
-/// Count identical messages and print each once, even on an early return.
-/// A single file is named. More are named only in verbose mode.
-pub struct Summary {
-    /// `error` for what was not done, `warning` for anything else.
-    level: &'static str,
-    verbose: bool,
-    /// For each message, how many files there are and the last one.
-    groups: RefCell<std::collections::BTreeMap<String, (usize, String)>>,
-}
-impl Summary {
-    pub fn new(level: &'static str, verbose: bool) -> Self {
-        Self {
-            level,
-            verbose,
-            groups: Default::default(),
-        }
-    }
-    pub fn add(&self, path: &Path, message: impl std::fmt::Display) {
-        if self.verbose {
-            return notice!("{}: {}: {message}", self.level, display(path));
-        }
-        let mut groups = self.groups.borrow_mut();
-        let (count, last) = groups.entry(message.to_string()).or_default();
-        let path = display(path);
-        // The same file can have the same problem in more than one place.
-        if *count == 0 || *last != path {
-            (*count, *last) = (*count + 1, path);
-        }
-    }
-}
-impl Drop for Summary {
-    fn drop(&mut self) {
-        let level = self.level;
-        for (message, (count, path)) in self.groups.get_mut() {
-            if *count == 1 {
-                notice!("{level}: {path}: {message}");
-            } else {
-                notice!("{level}: {count} files: {message}");
-            }
-        }
-    }
-}
+#[derive(Default)]
 pub struct Failures {
-    messages: Summary,
-    paths: std::collections::HashSet<std::path::PathBuf>,
+    paths: std::collections::HashSet<PathBuf>,
 }
 impl Failures {
-    pub fn new(verbose: bool) -> Self {
-        Self {
-            messages: Summary::new("error", verbose),
-            paths: Default::default(),
-        }
-    }
-    pub fn record(&mut self, path: &Path, stage: Stage, reason: impl std::fmt::Display) {
+    pub fn record(&mut self, path: &Path, stage: Stage, reason: impl fmt::Display) {
         self.add(path, format_args!("{}: {reason}", stage.label()));
     }
     pub fn problem(&mut self, path: &Path, problem: &Problem) {
         self.add(path, problem);
     }
-    pub fn add(&mut self, path: &Path, message: impl std::fmt::Display) {
-        self.messages.add(path, message);
+    pub fn add(&mut self, path: &Path, message: impl fmt::Display) {
+        fail(Some(path), message);
         self.paths.insert(path.into());
     }
     pub fn count(&self) -> usize {

@@ -2,8 +2,8 @@
 use crate::{
     Result,
     attributes::{Attributes, Namespace, Space},
-    batch::{self, Change, Store},
-    effect::Effect,
+    batch::{self, AttributeChange, Store},
+    change::Change,
     inspection::Notice,
     report::{denied, unsupported},
 };
@@ -223,19 +223,19 @@ impl Batch {
     }
 }
 /// Every change with the full name of its attribute.
-pub fn changes(Batch(space, batch): &Batch) -> impl Iterator<Item = (String, &Change)> {
-    let named = |c: &Change| crate::snapshot::encode(&space.full(&c.key));
+pub fn changes(Batch(space, batch): &Batch) -> impl Iterator<Item = (String, &AttributeChange)> {
+    let named = |c: &AttributeChange| crate::snapshot::encode(&space.full(&c.key));
     batch.changes().map(move |c| (named(c), c))
 }
 /// Plan every namespace on its own, so one that is hidden or unsupported
 /// leaves the others in place.
-pub fn plan(f: &File, x: &Attributes) -> Vec<Result<Vec<Effect>>> {
+pub fn plan(f: &File, x: &Attributes) -> Vec<Result<Vec<Change>>> {
     SPACES
         .iter()
         .filter_map(|&space| Some(plan_namespace(f, space, x.get(space)?)))
         .collect()
 }
-fn plan_namespace(f: &File, ns: Space, values: &Namespace) -> Result<Vec<Effect>> {
+fn plan_namespace(f: &File, ns: Space, values: &Namespace) -> Result<Vec<Change>> {
     let live = match observe(f, ns) {
         Err(e) if unsupported(&e) && values.is_empty() => BTreeMap::new(),
         Err(e) if unsupported(&e) => {
@@ -247,7 +247,7 @@ fn plan_namespace(f: &File, ns: Space, values: &Namespace) -> Result<Vec<Effect>
         return Err("reserved or ambiguous attribute".into());
     }
     let batch = batch::Batch::between(live, values, |name| Some(name.to_vec()));
-    Ok(Vec::from_iter(batch.map(|b| Effect::Attr(Batch(ns, b)))))
+    Ok(Vec::from_iter(batch.map(|b| Change::Attr(Batch(ns, b)))))
 }
 #[cfg(target_os = "freebsd")]
 #[test]

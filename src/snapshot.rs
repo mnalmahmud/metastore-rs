@@ -116,7 +116,15 @@ impl Header {
             aliases: Aliases::default(),
         }
     }
-    fn read(line: &[u8]) -> Result<Self> {
+    /// What to save. Until the first save, all that is possible.
+    pub fn fields(&self) -> Fields {
+        if self.fields.is_empty() {
+            Fields::wanted(self.git)
+        } else {
+            self.fields
+        }
+    }
+    pub fn read(line: &[u8]) -> Result<Self> {
         #[derive(Deserialize)]
         struct Version {
             metastore: u64,
@@ -146,11 +154,11 @@ impl Header {
 }
 const FOREIGN: &str = "not a snapshot, choose another file with -f";
 
-const LIMIT: usize = 64 << 20;
+const MAX_LINE: usize = 64 << 20;
 /// Read the next line. Return whether there was one.
 fn next_line(input: &mut impl BufRead, line: &mut Vec<u8>) -> Result<bool> {
     line.clear();
-    if input.take(LIMIT as u64 + 2).read_until(10, line)? == 0 {
+    if input.take(MAX_LINE as u64 + 2).read_until(10, line)? == 0 {
         return Ok(false);
     }
     if line.last() == Some(&10) {
@@ -159,7 +167,7 @@ fn next_line(input: &mut impl BufRead, line: &mut Vec<u8>) -> Result<bool> {
             line.pop();
         }
     }
-    if line.len() > LIMIT {
+    if line.len() > MAX_LINE {
         return Err("record too long".into());
     }
     if line.contains(&13) {
@@ -202,17 +210,19 @@ pub fn parse(mut input: impl BufRead) -> Result<(Header, Entries)> {
             let (p, raw) = (e.path.path(), e.path.bytes());
             // Patterns cannot be used on a misread name, and it is only kept.
             if misread(raw) {
-                if !below(&header.paths, raw) {
-                    return Err(OUTSIDE.into());
+                if below(&header.paths, raw) {
+                    entries.keep_misread(e);
+                } else {
+                    entries.left_out += 1;
                 }
-                entries.keep_misread(e);
                 continue;
             }
-            if !in_scope(&header.paths, p) {
-                return Err(OUTSIDE.into());
-            }
-            if crate::selection::ignored(&excludes, p, e.kind == Kind::Dir) {
-                return Err(format!("{} matches ignore", display(p)).into());
+            // Somebody can change the first line without removing the others.
+            if !in_scope(&header.paths, p)
+                || crate::selection::ignored(&excludes, p, e.kind == Kind::Dir)
+            {
+                entries.left_out += 1;
+                continue;
             }
             if entries.contains_key(p) {
                 return Err(format!("{} has a line already", display(p)).into());
@@ -228,11 +238,14 @@ pub fn parse(mut input: impl BufRead) -> Result<(Header, Entries)> {
         }
         // Serde counts lines from the start of this one.
         let text = err.to_string();
-        let reason = match (json, text.rsplit_once(" at line 1 ")) {
+        let mut reason = match (json, text.rsplit_once(" at line 1 ")) {
             (Some(json), Some((reason, _))) if json.is_data() => reason.into(),
             (Some(_), Some((reason, column))) => format!("{reason} at {column}"),
             _ => text,
         };
+        if reason.contains("unknown field `") || reason.contains("unknown word \"") {
+            reason.push_str(". Or a newer version of this program wrote it");
+        }
         Box::new(InvalidRecord::Line(number, reason))
     })?;
     if let Some(p) = entries.misplaced() {
@@ -255,7 +268,6 @@ pub fn parse(mut input: impl BufRead) -> Result<(Header, Entries)> {
     Ok((header, entries))
 }
 const NO_DIR: &str = "has files in it but is not a dir";
-const OUTSIDE: &str = "this is not in paths";
 // Charge escaped JSON bytes as they are emitted. The newline is outside
 // the record limit. The new snapshot stays private until all of it was read
 // back.
@@ -283,7 +295,7 @@ fn emit(mut sink: impl Write, record: &impl Serialize) -> Result<()> {
     serde_json::to_writer(
         RecordSink {
             output: &mut sink,
-            remaining: LIMIT,
+            remaining: MAX_LINE,
         },
         record,
     )?;
@@ -410,8 +422,10 @@ mod tests {
                 vec![file("a/b"), file("a")],
                 "a: has files in it but is not a dir",
             ),
-            (vec![file("c")], "line 2: this is not in paths"),
-            (vec![file("a/x.o")], "line 2: a/x.o matches ignore"),
+            (
+                vec![file("c"), file("a/x.o"), "{}".into()],
+                "line 4: missing field `path`",
+            ),
             (
                 vec![file("a"), "<<<<<<< HEAD".into()],
                 "line 3: a merge conflict, choose the lines to keep",
@@ -440,6 +454,8 @@ mod tests {
             ("{}", "-f"),
             (r#"{"metastore":2,"new":true}"#, "newer version"),
             (r#"{"metastore":1,"new":true}"#, "unknown field `new`"),
+            (r#"{"metastore":1,"new":true}"#, "a newer version"),
+            (r#"{"metastore":1,"fields":["new"]}"#, "a newer version"),
             (r#"{"metastore":1,"fields":["mode"]}"#, "use perms, log"),
             (r#"{"metastore":1,"fields":["flags"]}"#, "flags.immutable"),
             (

@@ -23,14 +23,15 @@ If a task conflicts with one, stop and ask.
 
 ## Ask first
 
-- Before each merge, tag, release or comment on GitHub.
+- Before each push, pull request, merge, tag, release or comment on GitHub.
+- One yes covers a pull request and its merge only if you asked: "Open the pull request, and merge it when CI passes?" If CI fails or the change grows, turn auto-merge off and ask again. Never for releases, or pull requests of others or Renovate.
 - Before anything that needs `sudo`. The person or CI can run `tests/native/root.sh`.
 
-No need to ask: a request for a change includes a branch, commits and a pull request, and `tests/native/linux_guest.sh` runs in a virtual machine.
+No need to ask: a request for a change includes a branch and commits on this computer, and `tests/native/linux_guest.sh` runs in a virtual machine.
 
 ## What to read
 
-Names in bold are sections of `DEVELOPMENT.md`. Read only those that fit your task. `grep -n '^#' DEVELOPMENT.md` shows where each starts.
+Bold names are sections of `DEVELOPMENT.md`, and `grep -n '^#' DEVELOPMENT.md` finds them. Read only what fits your task.
 
 - Before any change: **Code**
 - If your change touches it: **Windows**, and the part of **Surprises** with that name
@@ -45,12 +46,12 @@ If a guide and the code disagree, follow the code and tell the user. Code that b
 
 ## Steps
 
-1. Make the smallest change that solves the whole problem. Do not change, rename or reformat anything that the task does not need. Prefer a good default or a word in the snapshot's first line to a new option.
+1. Make the smallest change that solves the whole problem, and touch nothing else. Prefer a good default or a word in the snapshot's first line to a new option.
 2. For a bug, write a test and see it fail without the fix.
-3. Test as you go. Outside Linux, add ` -- --test-threads=1` at the end of these:
+3. Test as you go. Outside Linux, end these with ` -- --test-threads=1`:
    - `mise run test -- --test commands NAME` runs the tests in `tests/commands.rs` with NAME in their name
-   - `mise run test -- --lib perms::` runs the unit tests of `src/perms.rs`
+   - `mise run test -- --lib perms_json::` runs the unit tests of `src/perms_json.rs`
 4. If you changed `src/bsd` or `src/windows`, lint it on Linux: `mise exec -- cargo clippy --locked --all-targets --target TARGET`, with `x86_64-unknown-freebsd`, `aarch64-apple-darwin` and `x86_64-pc-windows-gnu`. Each needs `mise exec -- rustup target add TARGET` once.
 5. Go through **Checklist** and **Commits**.
-6. At the end, run `mise exec -- cargo fmt`, then `mise run check`, which takes about four minutes. For a shell script also run `mise run shellcheck`, for a workflow `mise run arbitre`.
+6. At the end, run `mise exec -- cargo fmt`, then `mise run check` (four minutes). For a shell script also run `mise run shellcheck`, for a workflow `mise run arbitre`.
 7. Report what is untested. Only CI runs the tests of macOS, the BSDs and Windows.

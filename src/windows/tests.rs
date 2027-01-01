@@ -3,12 +3,12 @@ use super::{
     rules::{self, Acl},
 };
 use crate::{
-    Difference, Metastore, Result,
+    Difference, Metastore, Property, Result,
     accounts::SystemAccounts,
-    binding::Evidence,
     entry::Kind,
-    native::evidence_at,
-    storage::{Destination, Publication},
+    file_id::FileId,
+    native::file_id_at,
+    storage::{Destination, Publication, Usage},
     time::Time,
 };
 use serde_json::{Value, json};
@@ -34,10 +34,10 @@ fn icacls(path: &Path, args: &[&str]) -> Result<()> {
     assert!(out.status.success(), "icacls: {out:?}");
     Ok(())
 }
-fn publish(p: &Path, text: &str, protected: bool) -> Result<Publication> {
+fn publish(p: &Path, text: &str, private: bool) -> Result<Publication> {
     let mut data = tempfile::tempfile()?;
     data.write_all(text.as_bytes())?;
-    Destination::open(p, true, false)?.publish(&data, protected)
+    Destination::open(p, Usage::Replace)?.publish(&data, private)
 }
 
 #[test]
@@ -58,17 +58,17 @@ fn names_never_leave_their_folder() -> Result<()> {
     ));
     let err = parent(&root, Path::new("real/file/x")).unwrap_err();
     assert_eq!(err.kind(), ErrorKind::NotADirectory);
-    let link = evidence_at(&root, Path::new("junction"))?;
+    let link = file_id_at(&root, Path::new("junction"))?;
     assert_eq!(Kind::from_mode(link.kind)?, Kind::Symlink);
 
     let real = open_directory(&top.join("real"))?;
     for name in ["file:stream", "file::$DATA", "..\\real", "a/b", ""] {
-        let err = evidence_at(&real, Path::new(name)).unwrap_err();
+        let err = file_id_at(&real, Path::new(name)).unwrap_err();
         assert_eq!(err.kind(), ErrorKind::InvalidInput, "{name}");
     }
     // Only Win32 paths drop these endings or give this name to a device.
     for name in ["..", "file.", "file ", "NUL"] {
-        assert!(evidence_at(&real, Path::new(name)).is_err(), "{name}");
+        assert!(file_id_at(&real, Path::new(name)).is_err(), "{name}");
     }
     let mut names = vec![];
     list(&root, |name, directory| {
@@ -92,9 +92,9 @@ fn a_name_that_is_no_text_is_left_out() -> Result<()> {
     // It keeps its folder from being pruned.
     fs::create_dir(t.path("extra"))?;
     fs::write(t.path("extra").join(&odd), b"x")?;
-    t.metastore().restore(
+    t.metastore().read()?.restore(
         &[],
-        crate::Restore {
+        &crate::RestoreOptions {
             prune: true,
             ..Default::default()
         },
@@ -136,11 +136,11 @@ fn a_file_in_use_can_be_replaced_and_removed() -> Result<()> {
         ErrorKind::AlreadyExists
     );
     rename(&dir, old, new)?;
-    assert_eq!(evidence_at(&dir, new)?, Evidence::read(&file)?);
+    assert_eq!(file_id_at(&dir, new)?, FileId::read(&file)?);
     assert_eq!(std::io::read_to_string(reader)?, "before");
     remove_file(&dir, new)?;
     assert_eq!(
-        evidence_at(&dir, new).unwrap_err().kind(),
+        file_id_at(&dir, new).unwrap_err().kind(),
         ErrorKind::NotFound
     );
     Ok(())
@@ -149,11 +149,11 @@ fn a_file_in_use_can_be_replaced_and_removed() -> Result<()> {
 fn the_snapshot_keeps_its_own_rules() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let p = temp.path().join("snapshot");
-    let acl = || rules::snapshot(&File::open(&p)?);
+    let acl = || rules::current_acl(&File::open(&p)?);
     assert_eq!(publish(&p, "one", false)?, Publication::Published);
     assert_eq!(acl()?, Some(Acl::INHERITED));
     let lock = File::open(temp.path().join("snapshot.lock"))?;
-    assert_eq!(rules::snapshot(&lock)?, Some(Acl::INHERITED));
+    assert_eq!(rules::current_acl(&lock)?, Some(Acl::INHERITED));
 
     for args in [["/grant", "*S-1-1-0:R"], ["/inheritance:d", "/q"]] {
         icacls(&p, &args)?;
@@ -186,7 +186,7 @@ fn rules_stay_readable_when_the_contents_are_not() -> Result<()> {
     if let Err(err) = closed.access() {
         assert!(crate::report::denied(err.as_ref()));
     }
-    assert_ne!(rules::snapshot(closed.view()?)?, None);
+    assert_ne!(rules::current_acl(closed.view()?)?, None);
     rules::clear(&file)?;
     assert!(Object::inspect(&root, Path::new("item"))?.access().is_ok());
     Ok(())
@@ -204,7 +204,7 @@ impl Tree {
         self.0.path().join(name)
     }
     fn metastore(&self) -> Metastore {
-        Metastore::new(self.0.path(), |message| println!("{message}"))
+        Metastore::new(self.0.path(), |warning| println!("{warning}"))
     }
     fn save(&self) -> Result<()> {
         self.metastore().save(&[])?;
@@ -213,24 +213,26 @@ impl Tree {
     /// Everything that differs, and the names of the properties.
     fn diff(&self) -> Result<Vec<Difference>> {
         let mut out = vec![];
-        self.metastore().diff(&[], Default::default(), |d| {
-            println!("{d:?}");
-            // Most of these snapshots only record what they test.
-            if d.property != "unrecorded" {
-                out.push(d);
-            }
-            Ok(())
-        })?;
+        self.metastore()
+            .read()?
+            .diff(&[], &Default::default(), |d| {
+                println!("{d:?}");
+                // Most of these snapshots only record what they test.
+                if d.property != Property::Unrecorded {
+                    out.push(d);
+                }
+                Ok(())
+            })?;
         Ok(out)
     }
     fn restore(&self) -> Result<()> {
-        self.metastore().restore(&[], Default::default())?;
+        self.metastore().read()?.restore(&[], &Default::default())?;
         Ok(())
     }
     /// The rules set on an object itself.
     fn own(&self, name: &str) -> Result<Value> {
         let mut out = vec![];
-        self.metastore().dump(&[name.into()], &mut out)?;
+        self.metastore().scan(&[name.into()])?.write(&mut out)?;
         for line in str::from_utf8(&out)?.lines() {
             let mut row: Value = serde_json::from_str(line)?;
             if row["path"] == name {
@@ -269,7 +271,7 @@ fn rules_are_recorded_and_compared() -> Result<()> {
     // A rule for a deleted account, one for everyone, and one for a folder.
     let read = ["read", "read_info", "read_xattrs", "read_perms", "sync"];
     // icacls cannot write the first one.
-    let gone = crate::perms::sample::windows(json!([
+    let gone = crate::perms_json::sample::windows(json!([
         {"user":"S-1-5-21-1-2-3-1001","allow":read}, "inherit"
     ]));
     let file = fs::OpenOptions::new()
@@ -277,8 +279,8 @@ fn rules_are_recorded_and_compared() -> Result<()> {
         .open(t.path("Sub/item"))?;
     Acl::compile(
         &gone.access.unwrap(),
-        false,
-        false,
+        false, // no folder
+        false, // not for the log
         &SystemAccounts::default(),
     )?
     .write(&file, false)?;
@@ -293,7 +295,7 @@ fn rules_are_recorded_and_compared() -> Result<()> {
     assert!(
         paths
             .iter()
-            .all(|(_, property)| *property == "windows_perms")
+            .all(|(_, property)| *property == Property::WindowsPerms)
     );
     t.save()?;
     assert_eq!(t.diff()?, []);
@@ -321,7 +323,7 @@ fn rules_are_recorded_and_compared() -> Result<()> {
 
     icacls(&t.path("Sub/item"), &["/inheritance:d"])?;
     let changed = t.diff()?;
-    assert!(changed.iter().any(|d| d.property == "windows_perms"));
+    assert!(changed.iter().any(|d| d.property == Property::WindowsPerms));
     t.save()?;
     let item = t.entry("Sub/item")?;
     let rules = item["windows_perms"].as_array().ok_or("no list")?;
@@ -329,9 +331,9 @@ fn rules_are_recorded_and_compared() -> Result<()> {
     assert_eq!(t.diff()?, []);
 
     let mut out = vec![];
-    t.metastore().dump(&["Sub".into()], &mut out)?;
+    t.metastore().scan(&["Sub".into()])?.write(&mut out)?;
     let mut stored = vec![];
-    t.metastore().dump(&[], &mut stored)?;
+    t.metastore().read()?.write(&mut stored)?;
     assert_eq!(stored, fs::read(t.path(".metadata"))?);
     let mut dumped = str::from_utf8(&out)?
         .lines()
@@ -576,11 +578,11 @@ fn missing_folders_get_their_rules_and_extra_ones_go() -> Result<()> {
     assert_eq!(t.diff()?, []);
     assert!(shown(&t.path("Sub/empty/deep"))?.contains("(I)"));
     assert!(t.path("Sub/extra/more").exists());
-    let prune = crate::Restore {
+    let prune = crate::RestoreOptions {
         prune: true,
         ..Default::default()
     };
-    t.metastore().restore(&[], prune)?;
+    t.metastore().read()?.restore(&[], &prune)?;
     assert!(!t.path("Sub/extra").exists());
     assert!(t.path("Sub/full/file").exists() && t.path("Sub/empty/deep").exists());
     Ok(())
@@ -593,12 +595,12 @@ fn a_folder_that_shows_nothing_does_not_stop_the_others() -> Result<()> {
     fs::create_dir(&extra)?;
     fs::create_dir(t.path("Sub/last"))?;
     icacls(&extra, &["/inheritance:r", "/grant:r", "*S-1-5-32-546:R"])?;
-    let prune = crate::Restore {
+    let prune = crate::RestoreOptions {
         prune: true,
         ..Default::default()
     };
     // Git Bash gives an administrator the right to read everything.
-    if let Err(err) = t.metastore().restore(&[], prune) {
+    if let Err(err) = t.metastore().read()?.restore(&[], &prune) {
         assert_eq!(err.kind(), crate::ErrorKind::Incomplete);
     }
     assert!(!t.path("Sub/last").exists());
@@ -628,7 +630,11 @@ fn one_refused_file_does_not_stop_the_others() -> Result<()> {
     t.save()?;
     icacls(&t.path("Sub/other"), &["/grant", "*S-1-1-0:F"])?;
     fs::remove_file(t.path("Sub/item"))?;
-    let err = t.metastore().restore(&[], Default::default()).unwrap_err();
+    let err = t
+        .metastore()
+        .read()?
+        .restore(&[], &Default::default())
+        .unwrap_err();
     assert_eq!(err.kind(), crate::ErrorKind::Incomplete);
     assert_eq!(t.own("Sub/other")?, Value::Null);
     assert!(!shown(&t.path("Sub/other"))?.contains("Everyone"));
@@ -737,7 +743,7 @@ fn owners_are_restored_if_the_header_names_them() -> Result<()> {
     assert_eq!(found.len(), 1);
     assert_eq!(
         (found[0].property, &found[0].now),
-        ("windows_owner", &Some(me))
+        (Property::WindowsOwner, &Some(me))
     );
     let rights = Command::new("whoami").arg("/priv").output()?.stdout;
     if String::from_utf8_lossy(&rights).contains("SeRestorePrivilege") {
@@ -748,7 +754,11 @@ fn owners_are_restored_if_the_header_names_them() -> Result<()> {
         fs::write(t.path(".metadata"), &text)?;
         t.restore()?;
     } else {
-        let err = t.metastore().restore(&[], Default::default()).unwrap_err();
+        let err = t
+            .metastore()
+            .read()?
+            .restore(&[], &Default::default())
+            .unwrap_err();
         assert_eq!(err.kind(), crate::ErrorKind::Incomplete);
     }
     assert_eq!(owner()?, before);
@@ -867,7 +877,7 @@ fn audit_rules_are_restored_and_integrity_labels_stay() -> Result<()> {
     icacls(&t.path("Sub/new/closed"), &only)?;
     let found = t.diff()?;
     let found: Vec<_> = found.iter().map(|d| (&d.path, d.property)).collect();
-    let perms = "windows_perms";
+    let perms = Property::WindowsPerms;
     assert_eq!(found, [(&"Sub".into(), perms), (&"Sub/item".into(), perms)]);
     t.restore()?;
     assert_eq!([acl(&folder, "")?, acl(&item, "")?], before);

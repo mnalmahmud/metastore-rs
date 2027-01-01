@@ -1,16 +1,15 @@
 //! Create missing recorded directories and prune empty unrecorded ones.
 use super::*;
 use crate::{
-    effect::Effect,
+    change::Change,
     entry::Entry,
     identity::Role,
-    plan::{Identities, Standing, read_policy},
+    plan::{Identities, IdentityState, permission_planner},
 };
 pub(super) fn prune(
     tree: &Tree,
     entries: &Entries,
     root: &Path,
-    remove: bool,
     spellings: &mut Spellings,
     found: &mut Vec<PathBuf>,
     stuck: &mut std::collections::BTreeMap<PathBuf, String>,
@@ -21,7 +20,7 @@ pub(super) fn prune(
         return Err("missing prune anchor".into());
     }
     let anchor = Object::inspect(&tree.root, root)?;
-    let root_id = anchor.evidence;
+    let root_id = anchor.file_id;
     if pseudo_filesystem(&anchor.handle)? {
         return Err("cannot prune a pseudo-filesystem".into());
     }
@@ -29,7 +28,7 @@ pub(super) fn prune(
         return Err("mount identity unavailable for pruning".into());
     }
     let stuck = std::cell::RefCell::new(stuck);
-    Traversal::new(remove).postorder(
+    Traversal::new(tree.apply).postorder(
         root,
         true,
         |p, _| {
@@ -41,15 +40,15 @@ pub(super) fn prune(
             if tree.skip(p, true)
                 || tree.index.active
                     && !tree.index.required_parent(p)
-                    && tree.closed_directory(p)?
+                    && tree.git_never_enters(p)?
             {
                 return Ok(None);
             }
             let obj = Object::inspect(&tree.root, p)?;
             spellings.prefer(&tree.root, p, &obj)?;
             if !obj.meta.is_dir()
-                || obj.evidence.node.0 != root_id.node.0
-                || obj.evidence.mount != root_id.mount
+                || obj.file_id.node.0 != root_id.node.0
+                || obj.file_id.mount != root_id.mount
             {
                 return Ok(None);
             }
@@ -61,16 +60,16 @@ pub(super) fn prune(
                 && !entries.contains_key(p)
                 && !stuck.borrow().contains_key(p)
                 && (!tree.index.active
-                    || !tree.index.required_parent(p) && !tree.closed_directory(p)?)
+                    || !tree.index.required_parent(p) && !tree.git_never_enters(p)?)
             {
                 let parent = parent(&tree.root, p)?;
                 let name = Path::new(p.file_name().ok_or("cannot prune root")?);
                 let mut current = Object::inspect(&parent, name)?;
-                if !current.meta.is_dir() || current.evidence != before {
+                if !current.meta.is_dir() || current.file_id != before {
                     return Err("directory replaced".into());
                 }
-                if remove {
-                    current.prepare()?;
+                if tree.apply {
+                    current.ensure_readable()?;
                 }
                 let mut left = 0;
                 list(current.access()?, |_, _| {
@@ -80,24 +79,25 @@ pub(super) fn prune(
                 if left != gone {
                     return Ok(());
                 }
-                if !remove {
+                if !tree.apply {
                     found.push(p.into());
                     *ancestor += 1;
                     return Ok(());
                 }
-                // Check both the rooted path and the binding used by unlinkat.
-                if Object::inspect(&tree.root, p)?.evidence != before
-                    || Object::inspect(&parent, name)?.evidence != before
+                // Check both the rooted path and the one used by unlinkat.
+                if Object::inspect(&tree.root, p)?.file_id != before
+                    || Object::inspect(&parent, name)?.file_id != before
                 {
                     return Err("directory replaced".into());
                 }
                 crate::signals::Interrupts::check()?;
                 let folder = Object::inspect(&tree.root, crate::relpath::parent_of(p))?;
-                if folder.evidence != Evidence::read(&parent)? {
+                if folder.file_id != FileId::read(&parent)? {
                     return Err("directory replaced".into());
                 }
-                match crate::protected::with_write(&folder, || Ok(remove_directory(&parent, name)?))
-                {
+                match crate::lent_access::with_write(&folder, || {
+                    Ok(remove_directory(&parent, name)?)
+                }) {
                     Ok(()) => found.push(p.into()),
                     // One that has to stay must not stop the others.
                     Err(err) => {
@@ -111,7 +111,7 @@ pub(super) fn prune(
     )
 }
 // A property this filesystem lacks cannot be inherited either.
-fn available(change: Result<Vec<Effect>>) -> Result<Vec<Effect>> {
+fn available(change: Result<Vec<Change>>) -> Result<Vec<Change>> {
     match change {
         Err(err) if err.is::<crate::report::Unsupported>() => Ok(vec![]),
         result => result,
@@ -119,7 +119,7 @@ fn available(change: Result<Vec<Effect>>) -> Result<Vec<Effect>> {
 }
 // Prepare only properties that affect child inheritance. Keep remaining
 // access changes and protecting flags in the bottom-up finalization pass.
-fn parent_effects(obj: &Object, e: &Entry, accounts: &SystemAccounts) -> Result<Vec<Effect>> {
+fn parent_changes(obj: &Object, e: &Entry, accounts: &SystemAccounts) -> Result<Vec<Change>> {
     let mut out = Vec::new();
     #[cfg(target_os = "linux")]
     if !e.security.labels.is_empty() {
@@ -128,52 +128,52 @@ fn parent_effects(obj: &Object, e: &Entry, accounts: &SystemAccounts) -> Result<
     }
     #[cfg(target_os = "linux")]
     if let Some(v) = &e.project {
-        let id = resolve(accounts, Role::Project, v)?;
+        let id = resolve(Role::Project, v, accounts)?;
         let change = crate::project::plan(obj.access()?, id);
         out.extend(available(change.map(Vec::from_iter))?);
     }
-    if let Some(permissions) = read_policy(e, accounts)? {
+    if let Some(planner) = permission_planner(e, accounts)? {
         let current = obj.meta.mode;
         let settled = Identities {
-            owner: Standing::Established,
-            group: Standing::Established,
+            owner: IdentityState::Established,
+            group: IdentityState::Established,
         };
-        let policy = permissions.plan(obj, accounts, settled, false)?;
+        let access = planner.plan(obj, accounts, settled, false)?;
         let mut inherited = vec![];
-        for effect in policy.effects {
-            match effect {
-                Effect::Acl(crate::permissions::DEFAULT, _) => inherited.push(effect),
-                Effect::Rules(_) => inherited.push(effect),
+        for change in access.changes {
+            match change {
+                Change::Acl(crate::permission_plan::DEFAULT, _) => inherited.push(change),
+                Change::Rules(_) => inherited.push(change),
                 // The owner still has to get in and make folders.
-                Effect::Narrow(mode) => inherited.insert(0, Effect::Narrow(mode | 0o700)),
+                Change::Narrow(mode) => inherited.insert(0, Change::Narrow(mode | 0o700)),
                 _ => (),
             }
         }
 
-        let wanted = permissions.managed_mode(current);
+        let wanted = planner.managed_mode(current);
         let setgid = wanted & 0o2000;
         let mut group_changed = false;
         if setgid != 0
             && let Some(group) = &e.group
         {
-            let gid = resolve(accounts, Role::Group, group)?;
+            let gid = resolve(Role::Group, group, accounts)?;
             if gid != obj.meta.gid {
-                out.push(Effect::Group(gid));
+                out.push(Change::Group(gid));
                 group_changed = true;
             }
         }
         if current & 0o2000 != setgid || group_changed {
             let bits = current & 0o1000 | setgid | wanted & current & 0o4000;
-            out.push(if permissions.keeps_rules() {
-                Effect::Special(bits)
+            out.push(if planner.keeps_rules() {
+                Change::Special(bits)
             } else {
-                Effect::Mode(current & 0o777 | bits)
+                Change::Mode(current & 0o777 | bits)
             })
         }
         out.extend(inherited);
     }
     if !e.flags.is_empty()
-        && let Some(flags) = crate::flags::Changes::read(e.flags, true)?.inheritance()
+        && let Some(flags) = crate::flags::FlagChanges::read(e.flags, true)?.inheritance()
     {
         for change in crate::flags::plan(obj, flags)? {
             out.extend(available(change)?);
@@ -183,17 +183,17 @@ fn parent_effects(obj: &Object, e: &Entry, accounts: &SystemAccounts) -> Result<
 }
 pub(super) fn create_directory(
     tree: &Tree,
+    entries: &Entries,
+    p: &Path,
     // Looked up later than those of the tree, to notice what changed.
     fresh: &SystemAccounts,
-    p: &Path,
-    entries: &Entries,
-    parents: &[(&Path, Binding)],
+    parents: &[(&Path, PathIds)],
     prepared: &Entries,
-    external: Option<Binding>,
-) -> Result<Binding> {
+    external: Option<PathIds>,
+) -> Result<PathIds> {
     let path = crate::relpath::parent_of(p);
-    let (binding, mut dir) = Binding::inspect(&tree.root, path)?;
-    if !entries.contains_key(path) && external != Some(binding) {
+    let (ids, mut dir) = PathIds::inspect(&tree.root, path)?;
+    if !entries.contains_key(path) && external != Some(ids) {
         return Err("unrecorded parent replaced".into());
     }
     if !dir.meta.is_dir() || pseudo_filesystem(&dir.handle)? {
@@ -202,16 +202,16 @@ pub(super) fn create_directory(
     if entries.contains_key(path) {
         if !parents
             .last()
-            .is_some_and(|(p, id)| *p == path && *id == binding)
+            .is_some_and(|(p, id)| *p == path && *id == ids)
         {
             return Err("parent unavailable or replaced".into());
         }
 
-        dir.prepare()?;
+        dir.ensure_readable()?;
     }
     let create = || -> Result<()> {
         crate::signals::Interrupts::check()?;
-        binding.reopen(&tree.root, path)?;
+        ids.reopen(&tree.root, path)?;
         let name = p.file_name().ok_or("invalid directory")?;
         Ok(super::create_directory(dir.directory()?, Path::new(name))?)
     };
@@ -222,39 +222,39 @@ pub(super) fn create_directory(
             entries
         };
         let e = &source.load(path)?;
-        let effects = parent_effects(&dir, e, &tree.accounts)?;
-        if e.names_accounts() && effects != parent_effects(&dir, e, fresh)? {
+        let changes = parent_changes(&dir, e, &tree.accounts)?;
+        if e.names_accounts() && changes != parent_changes(&dir, e, fresh)? {
             return Err("parent prerequisites changed".into());
         }
         crate::signals::Interrupts::check()?;
-        binding.reopen(&tree.root, path)?;
-        crate::flags::with_access(&dir, effects, true, |effects| {
+        ids.reopen(&tree.root, path)?;
+        crate::flags::without_protection(&dir, changes, true, |changes| {
             // Children inherit from the parent, so every step must succeed.
             let mut missing = vec![];
-            for effect in &effects {
+            for change in &changes {
                 crate::signals::Interrupts::check()?;
-                binding.reopen(&tree.root, path)?;
-                match effect.apply(&dir) {
-                    Err(err) if err.is::<crate::report::Unsupported>() => missing.push(effect),
+                ids.reopen(&tree.root, path)?;
+                match change.apply(&dir) {
+                    Err(err) if err.is::<crate::report::Unsupported>() => missing.push(change),
                     result => result?,
                 }
             }
-            let mut verified = binding.reopen(&tree.root, path)?;
-            verified.prepare()?;
-            if parent_effects(&verified, e, fresh)?
+            let mut verified = ids.reopen(&tree.root, path)?;
+            verified.ensure_readable()?;
+            if parent_changes(&verified, e, fresh)?
                 .iter()
-                .any(|effect| !missing.iter().any(|e| e.same(effect)))
+                .any(|change| !missing.iter().any(|e| e.same(change)))
             {
                 return Err("parent inheritance verification failed".into());
             }
-            crate::protected::with_write(&dir, create)
+            crate::lent_access::with_write(&dir, create)
         })?;
     } else {
         create()?;
     }
-    let (created_binding, created) = Binding::inspect(&tree.root, p)?;
-    if created_binding.parent != dir.evidence || !created.meta.is_dir() {
+    let (created_ids, created) = PathIds::inspect(&tree.root, p)?;
+    if created_ids.parent != dir.file_id || !created.meta.is_dir() {
         return Err("created directory was replaced".into());
     }
-    Ok(created_binding)
+    Ok(created_ids)
 }

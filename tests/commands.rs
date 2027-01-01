@@ -43,7 +43,7 @@ fn project(name: &str) -> PathBuf {
 }
 
 #[test]
-fn save_diff_apply() {
+fn save_diff_restore() {
     let t = Tree::new();
     t.run(0, &["save"]);
     t.chmod("item", 0o644);
@@ -78,6 +78,104 @@ fn roots_are_sorted_and_overlap_by_component() {
     t.run(0, &["save", "d//file", "d-extra", "./d", "d"]);
     assert_eq!(rows(&t)[0]["paths"], json!(["d", "d-extra"]));
     assert_eq!(paths(&t), ["d", "d/file", "d-extra"]);
+}
+#[test]
+fn new_snapshot_obeys_creation_mask_and_retains_private_mode() {
+    let t = Tree::new();
+    let save = |mask: &str| {
+        let mut shell = t.command("sh");
+        shell.args(["-c", &format!("umask {mask}; exec \"$0\" save"), EXE]);
+        let out = shell.output().unwrap();
+        assert!(out.status.success(), "{}", stderr(&out));
+        assert!(!stderr(&out).contains("umask"), "{}", stderr(&out));
+    };
+    for (mask, mode) in [
+        ("000", 0o666),
+        ("022", 0o644),
+        ("027", 0o640),
+        ("077", 0o600),
+    ] {
+        let _ = fs::remove_file(t.path(".metadata"));
+        save(mask);
+        let text = t.snapshot();
+        let protected = text.contains(r#""trusted."#) || text.contains(r#""security."#);
+        assert_eq!(t.mode(".metadata"), if protected { 0o600 } else { mode });
+    }
+    t.file("second", 0o600);
+    save("000");
+    assert_eq!(t.mode(".metadata"), 0o600);
+}
+#[test]
+fn what_the_first_line_now_leaves_out_is_dropped() {
+    for (change, kept) in [
+        (r#","ignore":["*.log","d/"]}"#, &[".", "item"][..]),
+        (r#","paths":["item"]}"#, &["item"]),
+    ] {
+        let t = Tree::new();
+        fs::create_dir(t.path("d")).unwrap();
+        for name in ["b.log", "d/file"] {
+            t.file(name, 0o600);
+        }
+        t.run(0, &["save"]);
+        let text = t.snapshot().replacen('}', change, 1);
+        write(&t, ".metadata", &text);
+        t.chmod("b.log", 0o644);
+        // Reading never changes the snapshot, and says what it skips.
+        for command in ["diff", "restore", "dump"] {
+            let out = stderr(&t.run(0, &[command]));
+            assert!(out.contains("left out"), "{command}: {out}");
+        }
+        assert_eq!(t.mode("b.log"), 0o644);
+        assert_eq!(t.snapshot(), text);
+        assert!(stderr(&t.run(0, &["save"])).contains("left out"));
+        assert_eq!(paths(&t), kept);
+        assert_eq!(stderr(&t.run(0, &["save"])), "");
+    }
+}
+#[test]
+fn a_saved_path_that_is_gone_does_not_stop_save() {
+    let t = Tree::new();
+    fs::create_dir(t.path("d")).unwrap();
+    t.file("d/file", 0o600);
+    t.run(0, &["save", "item", "d"]);
+    fs::remove_dir_all(t.path("d")).unwrap();
+    let out = stderr(&t.run(0, &["save"]));
+    assert!(out.contains("d: "), "{out}");
+    assert_eq!(rows(&t)[0]["paths"], json!(["item"]));
+    assert_eq!(paths(&t), ["item"]);
+    assert_eq!(stderr(&t.run(0, &["save"])), "");
+    // Without the last one nothing would be left, as if a disk was missing.
+    let before = t.snapshot();
+    fs::remove_file(t.path("item")).unwrap();
+    t.run(1, &["save"]);
+    t.run(1, &["save", "item"]);
+    assert_eq!(t.snapshot(), before);
+
+    let t = Tree::new();
+    t.file("other", 0o600);
+    t.run(0, &["save"]);
+    fs::remove_file(t.path("other")).unwrap();
+    t.run(1, &["save", "other", "typo"]);
+    t.run(0, &["save", "other"]);
+    assert_eq!(rows(&t)[0]["paths"], Value::Null);
+    assert_eq!(paths(&t), [".", "item"]);
+}
+#[test]
+fn dump_says_what_it_leaves_out() {
+    let t = Tree::git();
+    t.run(0, &["save"]);
+    for name in [".metadata", ".git"] {
+        let out = stderr(&t.run(0, &["dump", "item", name]));
+        assert!(out.contains(&format!("{name}: left out")), "{out}");
+    }
+    let out = stderr(&t.run(0, &["dump", "item"]));
+    assert!(!out.contains("left out"), "{out}");
+}
+#[test]
+fn a_wrong_path_leaves_no_lock() {
+    let t = Tree::new();
+    t.run(2, &["save", "../out"]);
+    assert!(!t.path(".metadata.lock").exists());
 }
 #[test]
 fn saving_a_path_keeps_the_rest() {
@@ -467,7 +565,7 @@ fn prune_needs_a_recorded_parent_and_removes_only_empty_directories() {
     assert!(t.path("link").is_symlink() && outside.path().join("empty").exists());
 }
 #[test]
-fn apply_creates_only_recorded_directories() {
+fn restore_creates_only_recorded_directories() {
     let t = Tree::new();
     let new = r#"{"path":"new","type":"dir","perms":"rwx------"}"#;
     let missing = r#"{"path":"new/missing","type":"file"}"#;
@@ -518,7 +616,7 @@ fn round_trip_restores_links_modes_and_flags() {
     assert_eq!(t.snapshot(), before);
 }
 #[test]
-fn apply_repairs_directories_its_owner_cannot_search() {
+fn restore_repairs_directories_its_owner_cannot_search() {
     let t = Tree::new();
     fs::create_dir_all(t.path("a/b")).unwrap();
     fs::create_dir(t.path("shut")).unwrap();
@@ -744,7 +842,7 @@ fn diff_shows_both_values_and_prints_json() {
     assert!(t.run(0, &["diff", "--json"]).stdout.is_empty());
 }
 #[test]
-fn paths_limit_diff_and_apply() {
+fn paths_limit_diff_and_restore() {
     let t = Tree::new();
     for name in ["a", "a-b", "other"] {
         fs::create_dir(t.path(name)).unwrap();
@@ -892,7 +990,7 @@ fn examples_are_written_as_save_would() {
     assert_eq!(count, 3);
 }
 #[test]
-fn dump_shows_all_that_apply_would_restore() {
+fn dump_shows_all_that_would_be_restored() {
     let t = Tree::new();
     write(&t, "item", "");
     // The time is not among the fields, but it is on the line.
@@ -1032,8 +1130,8 @@ fn an_unreadable_folder_does_not_hide_other_differences() {
         text.starts_with("item\n") && text.contains("\nempty/\n"),
         "{text}"
     );
-    let applied = t.run(0, &["restore", "--prune"]);
-    assert_eq!(t.mode("item"), 0o640, "{}", stderr(&applied));
+    let restored = t.run(0, &["restore", "--prune"]);
+    assert_eq!(t.mode("item"), 0o640, "{}", stderr(&restored));
     assert!(!t.path("empty").exists() && !t.path("secret").exists());
     t.chmod("known", 0o700);
 }
@@ -1590,7 +1688,8 @@ fn negation_requires_reachable_parents_even_with_explicit_roots() {
         format!("{header}\n{{\"path\":\"private/child\",\"type\":\"file\"}}\n"),
     )
     .unwrap();
-    assert!(t.run(2, &["dump"]).stdout.is_empty());
+    let out = t.run(0, &["dump"]);
+    assert_eq!(String::from_utf8_lossy(&out.stdout).lines().count(), 1);
 }
 #[test]
 fn blocked_parent_does_not_stop_unrelated_restoration() {
@@ -1837,7 +1936,7 @@ const MODE_ONLY: bool = cfg!(any(
     target_os = "macos"
 ));
 #[test]
-fn only_apply_touches_a_file_its_owner_cannot_read() {
+fn only_restore_touches_a_file_its_owner_cannot_read() {
     for mode in [0, 0o200] {
         let t = Tree::new();
         t.chmod("item", mode);
@@ -1914,7 +2013,7 @@ fn unusable_perms_are_named_as_the_reason_to_keep_the_owner() {
     }
 }
 #[test]
-fn append_translation_retains_source_after_either_projection() {
+fn simplifying_append_keeps_the_source_either_way() {
     let t = Tree::new();
     t.record("", &[r#"{"path":"item","type":"file","perms":[{"who":"everyone","allow":["read","append"]}]}"#]);
     for (policy, mode, diff) in [
@@ -1961,7 +2060,7 @@ fn audit_only_preserves_access_and_survives_local_mode_edits() {
     }
 }
 #[test]
-fn rights_that_a_mode_lacks_neither_stop_apply_nor_save() {
+fn rights_that_a_mode_lacks_neither_stop_restore_nor_save() {
     let t = Tree::new();
     for perms in [
         r#"["closed",{"who":"owner","allow":["read","write","read_info","read_xattrs","read_perms","sync"]},"rw-------"]"#,
@@ -2006,7 +2105,7 @@ fn unsupported_parent_policy_blocks_creation_before_mutation() {
     assert_eq!(t.mode("item"), 0o600);
 }
 #[test]
-fn only_apply_opens_a_directory_its_owner_cannot_list() {
+fn only_restore_opens_a_directory_its_owner_cannot_list() {
     let t = Tree::new();
     let parent = t.path("private");
     fs::create_dir(&parent).unwrap();
@@ -2047,7 +2146,7 @@ fn only_apply_opens_a_directory_its_owner_cannot_list() {
     fs::set_permissions(parent, fs::Permissions::from_mode(0o700)).unwrap();
 }
 #[test]
-fn alias_compatibility_depends_on_selected_translation() {
+fn hard_link_compatibility_depends_on_the_simplified_rules() {
     let t = Tree::new();
     let root = t.0.path();
     fs::hard_link(t.path("item"), root.join("link")).unwrap();

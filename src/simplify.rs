@@ -1,12 +1,12 @@
 //! File and directory mappings over owner status, named users, group
 //! memberships, and every combined read/write/append/execute request.
-//! Exceeding the work bound or an ambiguous projection blocks installation.
+//! Exceeding the work bound or an ambiguous result blocks installation.
 #![forbid(unsafe_code)]
 use crate::{
     Result,
     entry::Kind,
     identity::{Identity, Uuid},
-    policy::{Action, Classes, Grant, Inherit, Operations, Permissions, Rule, Special},
+    permissions::{Action, Classes, Grant, Inherit, Operations, Permissions, Rule, Special},
 };
 
 /// Delete what others have in a folder, which `w` allows unless it is sticky.
@@ -68,7 +68,7 @@ impl<'a> AccessRule<'a> {
             .collect()
     }
     fn read(row: &'a Rule, target: Target, deletes: bool, apart: bool) -> Result<Self> {
-        use crate::policy::Subject;
+        use crate::permissions::Subject;
         let selector = match &row.subject {
             Subject::User(id) => Selector::Named(false, id),
             Subject::Group(id) => Selector::Named(true, id),
@@ -388,11 +388,11 @@ impl<'a> Policy<'a> {
         matches.any(covers)
     }
     #[cfg(test)]
-    fn project(&self, permissive: bool) -> Result<Projection> {
-        self.project_classes(permissive, false)?
+    fn simplified(&self, permissive: bool) -> Result<Simplified> {
+        self.simplify_classes(permissive, false)?
             .finish(0, None, false)
     }
-    fn project_classes(&self, permissive: bool, ordinary: bool) -> Result<Projected> {
+    fn simplify_classes(&self, permissive: bool, ordinary: bool) -> Result<SimplifiedClasses> {
         // Each class entry covers a set of complete requests. POSIX grants
         // the union of these sets, never the union of their individual bits.
         let count = self.groups.len() + 1;
@@ -490,18 +490,18 @@ impl<'a> Policy<'a> {
                 .chain(&self.groups)
                 .all(|p| p.grant.is_some());
         for (classes, allowed, fallback) in cases {
-            let mut projected = 0u32;
+            let mut simplified = 0u32;
             for (i, &m) in modes.iter().enumerate() {
                 if classes & (1 << i) != 0 {
-                    projected |= covers(m)
+                    simplified |= covers(m)
                 }
             }
-            changed |= projected ^ allowed;
-            keep_structure &= projected == fallback;
+            changed |= simplified ^ allowed;
+            keep_structure &= simplified == fallback;
             if if permissive {
-                allowed & !projected != 0
+                allowed & !simplified != 0
             } else {
-                projected & !allowed != 0
+                simplified & !allowed != 0
             } {
                 return Err("no qualified joint group projection".into());
             }
@@ -524,26 +524,26 @@ impl<'a> Policy<'a> {
                 }
             }
         }
-        Ok(Projected {
+        Ok(SimplifiedClasses {
             access,
             changed,
             keep_structure,
         })
     }
 }
-struct Projected {
+struct SimplifiedClasses {
     access: Classes,
     changed: u32,
     keep_structure: bool,
 }
-impl Projected {
+impl SimplifiedClasses {
     fn finish(
         self,
         special: u32,
         default: Option<Classes>,
         inherited_bound: bool,
-    ) -> Result<Projection> {
-        Ok(Projection {
+    ) -> Result<Simplified> {
+        Ok(Simplified {
             policy: Permissions {
                 classes: Some(self.access.sorted()?),
                 special,
@@ -651,7 +651,7 @@ fn inherited_default(
     let Some(mut default) = default else {
         return Ok((None, false));
     };
-    let mut project = |now: u8, future: u8| {
+    let mut denied_bits = |now: u8, future: u8| {
         let mut bits = 0;
         for (pair, right) in [(READ, 4), (WRITE | APPEND, 2), (EXECUTE, 1)] {
             let pair = pair | (pair << 4);
@@ -664,37 +664,37 @@ fn inherited_default(
         }
         bits
     };
-    let all = project(first[ALL], later[ALL]);
-    let owner = project(first[ALL] | first[OWNER], later[ALL] | later[OWNER]);
+    let all = denied_bits(first[ALL], later[ALL]);
+    let owner = denied_bits(first[ALL] | first[OWNER], later[ALL] | later[OWNER]);
     let group_now = first[ALL] | first[GROUP_CLASS];
     let group_later = later[ALL] | later[GROUP_CLASS];
-    let group_mask = project(group_now, group_later);
+    let group_mask = denied_bits(group_now, group_later);
     default.base &= !(owner << 6 | all);
     if let Some(mask) = &mut default.mask {
         *mask &= !group_mask;
         let additional =
-            project(group_now | first[OWNING], group_later | later[OWNING]) & !group_mask;
+            denied_bits(group_now | first[OWNING], group_later | later[OWNING]) & !group_mask;
         default.base &= !(additional << 3);
         for (index, entry) in default.grants.iter_mut().enumerate() {
-            let removed = project(
+            let removed = denied_bits(
                 group_now | first[NAMED + index],
                 group_later | later[NAMED + index],
             ) & !group_mask;
             entry.allow &= !removed;
         }
     } else {
-        default.base &= !(project(group_now | first[OWNING], group_later | later[OWNING]) << 3);
+        default.base &= !(denied_bits(group_now | first[OWNING], group_later | later[OWNING]) << 3);
     }
     Ok((Some(default), approximate))
 }
 
-pub struct Projection {
+pub struct Simplified {
     pub policy: Permissions,
     changed: u32,
     inherited_bound: bool,
     partial: bool,
 }
-impl Projection {
+impl Simplified {
     pub fn report(&self, kind: Kind, permissive: bool) -> String {
         let access = self.access_report(kind, permissive);
         if self.inherited_bound {
@@ -730,23 +730,23 @@ impl Projection {
         )
     }
 }
-pub fn project(v: &Permissions, kind: Kind, permissive: bool) -> Result<Permissions> {
-    Ok(translate(v, kind, permissive)?.policy)
+pub fn simplified(v: &Permissions, kind: Kind, permissive: bool) -> Result<Permissions> {
+    Ok(simplify(v, kind, permissive)?.policy)
 }
 pub const MODE_ONLY: bool = cfg!(any(
     target_os = "openbsd",
     target_os = "dragonfly",
     target_os = "macos"
 ));
-pub fn translate(v: &Permissions, kind: Kind, permissive: bool) -> Result<Projection> {
-    translate_for(v, kind, permissive, MODE_ONLY)
+pub fn simplify(v: &Permissions, kind: Kind, permissive: bool) -> Result<Simplified> {
+    simplify_for(v, kind, permissive, MODE_ONLY)
 }
-pub fn translate_for(
+pub fn simplify_for(
     v: &Permissions,
     kind: Kind,
     permissive: bool,
     ordinary: bool,
-) -> Result<Projection> {
+) -> Result<Simplified> {
     if v.access.is_none() && !ordinary {
         return Err("missing access rules".into());
     }
@@ -769,7 +769,7 @@ pub fn translate_for(
     let default = v.default.as_deref().cloned();
     let (default, inherited_bound) = inherited_default(&rows, default, permissive)?;
     let policy = Policy::parse(&rows, v.classes.as_ref())?;
-    let mut result = policy.project_classes(permissive, ordinary)?;
+    let mut result = policy.simplify_classes(permissive, ordinary)?;
     if result.keep_structure {
         result.access = v.classes.clone().ok_or("missing class policy")?;
     }
@@ -780,7 +780,7 @@ pub fn translate_for(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::perms::{Perms, sample};
+    use crate::perms_json::{PermsJson, sample};
     use serde_json::{Value, json};
     /// A list, or that of a folder and what new files in it get.
     fn read(v: &Value) -> Permissions {
@@ -790,16 +790,18 @@ mod tests {
         }
     }
     // Exercise the POSIX target on every host, including mode-only systems.
-    fn translate(v: &Value, kind: Kind, permissive: bool) -> Result<Projection> {
-        translate_for(&read(v), kind, permissive, false)
+    fn simplify(v: &Value, kind: Kind, permissive: bool) -> Result<Simplified> {
+        simplify_for(&read(v), kind, permissive, false)
     }
-    fn project(v: &Value, kind: Kind, permissive: bool) -> Result<Value> {
-        Ok(shown(&translate(v, kind, permissive)?.policy))
+    fn simplified(v: &Value, kind: Kind, permissive: bool) -> Result<Value> {
+        Ok(shown(&simplify(v, kind, permissive)?.policy))
     }
     fn shown(v: &Permissions) -> Value {
         match &v.default {
-            Some(default) => json!({"perms":Perms::unix(v),"default":Perms::default(default)}),
-            None => json!(Perms::unix(v)),
+            Some(default) => {
+                json!({"perms":PermsJson::unix(v),"default":PermsJson::default(default)})
+            }
+            None => json!(PermsJson::unix(v)),
         }
     }
     /// The basic permissions at the end of a list.
@@ -819,8 +821,8 @@ mod tests {
         // Beside rules that say nothing.
         let nothing = json!({"who":"everyone","allow":[]});
         let source = json!([&[nothing], &grants[..]].concat());
-        assert_eq!(project(&source, Kind::Dir, false)?, input);
-        assert_eq!(project(&source, Kind::Dir, true)?, input);
+        assert_eq!(simplified(&source, Kind::Dir, false)?, input);
+        assert_eq!(simplified(&source, Kind::Dir, true)?, input);
         Ok(())
     }
 
@@ -828,8 +830,8 @@ mod tests {
     fn ordinary_mode_bounds_all_named_memberships() -> Result<()> {
         for (base, upper) in [("rwxr-----", "rwxr--r--"), ("---------", "---r--r--")] {
             let v = json!([{"user":103,"allow":"r--"}, {"limit":"r--"}, base]);
-            let low = translate_for(&read(&v), Kind::File, false, true)?.policy;
-            let high = translate_for(&read(&v), Kind::File, true, true)?.policy;
+            let low = simplify_for(&read(&v), Kind::File, false, true)?.policy;
+            let high = simplify_for(&read(&v), Kind::File, true, true)?.policy;
             assert_eq!(shown(&low), base);
             // A future owning-group member can match the same named user.
             assert_eq!(shown(&high), upper);
@@ -856,8 +858,8 @@ mod tests {
         let v = json!([{"who":"group","allow":["read","append"]}]);
         let source = read(&v);
         let p = Policy::read(&source, Target::File)?;
-        let low = p.project(false)?.policy.mode().unwrap();
-        let high = p.project(true)?.policy.mode().unwrap();
+        let low = p.simplified(false)?.policy.mode().unwrap();
+        let high = p.simplified(true)?.policy.mode().unwrap();
         assert_eq!(low, 0o040);
         assert_eq!(high, 0o660);
         for owner in [false, true] {
@@ -884,8 +886,8 @@ mod tests {
             {"group":22,"deny":["write","append"]},
             {"group":11,"allow":["read","write","append"]}
         ]);
-        let low = project(&v, Kind::File, false)?;
-        let high = project(&v, Kind::File, true)?;
+        let low = simplified(&v, Kind::File, false)?;
+        let high = simplified(&v, Kind::File, true)?;
         assert_eq!(
             low,
             json!([{"group":11,"allow":"r--"}, {"group":22,"allow":"---"}, "---------"])
@@ -905,14 +907,14 @@ mod tests {
         ]);
         // The most that anyone gets is what the limit would be anyway.
         assert_eq!(
-            project(&source, Kind::File, false)?,
+            simplified(&source, Kind::File, false)?,
             json!([
                 {"user":12,"allow":"---"}, {"user":42,"allow":"r--"}, {"group":7,"allow":"--x"},
                 "---------"
             ])
         );
         assert_eq!(
-            project(&source, Kind::File, true)?,
+            simplified(&source, Kind::File, true)?,
             json!([
                 {"user":12,"allow":"-wx"}, {"user":42,"allow":"r-x"}, {"group":7,"allow":"--x"},
                 "rwx------"
@@ -926,7 +928,8 @@ mod tests {
         let create = json!(["read", "write", "append", "exec"]);
         let all = json!(["read", "write", "append", "exec", "delete_child"]);
         let bob = |ops: &Value, mode: &str| json!([{"user":42,"allow":ops}, mode]);
-        let first = |v: Value, kind| -> Result<Value> { Ok(project(&v, kind, false)?[0].clone()) };
+        let first =
+            |v: Value, kind| -> Result<Value> { Ok(simplified(&v, kind, false)?[0].clone()) };
         for (ops, mode, kind, allow) in [
             (&create, "rwx------", Kind::Dir, "r-x"),
             (&all, "rwx------", Kind::Dir, "rwx"),
@@ -940,7 +943,7 @@ mod tests {
         // Without a mode they are from FreeBSD, where writing is enough.
         let only = json!([{"user":42,"allow":create}]);
         assert_eq!(first(only, Kind::Dir)?["allow"], "rwx");
-        let high = project(&bob(&all, "rwx------"), Kind::Dir, true)?;
+        let high = simplified(&bob(&all, "rwx------"), Kind::Dir, true)?;
         assert_eq!(high[0]["allow"], "rwx");
         Ok(())
     }
@@ -952,7 +955,7 @@ mod tests {
             {"who":"everyone","allow":["exec"]}
         ]);
         for (permissive, base) in [(false, "-----x--x"), (true, "r-x--x--x")] {
-            let output = project(&source, Kind::File, permissive)?;
+            let output = simplified(&source, Kind::File, permissive)?;
             assert_eq!(output, json!([{"user":5,"allow":"r--"}, base]));
         }
         Ok(())
@@ -977,7 +980,7 @@ mod tests {
         assert!(!p.evaluate(false, Some(0), true, 1, READ));
         assert!(p.evaluate(true, Some(0), true, 1, READ | WRITE));
         for permissive in [false, true] {
-            let output = project(&v, Kind::File, permissive)?;
+            let output = simplified(&v, Kind::File, permissive)?;
             assert_eq!(last(&output), "rwxr-xrwx");
             assert_eq!(output[0], json!({"user":5,"allow":"--x"}));
             assert_eq!(output[1], json!({"group":6,"allow":"-wx"}));
@@ -1013,15 +1016,15 @@ mod tests {
             let policy = Policy::read(&source, Target::File)?;
             assert_eq!(policy.decision(false, None, 0, READ), None);
             assert_eq!(policy.decision(false, None, 0, WRITE), Some(false));
-            assert_eq!(project(&value, Kind::File, false)?, "---------");
-            assert_eq!(project(&value, Kind::File, true)?, "r--r--r--");
+            assert_eq!(simplified(&value, Kind::File, false)?, "---------");
+            assert_eq!(simplified(&value, Kind::File, true)?, "r--r--r--");
         }
         let value = json!([
             {"who":"NETWORK@","deny":["read"]},
             {"who":"NETWORK@","allow":["read"]},
             "---------"
         ]);
-        assert_eq!(project(&value, Kind::File, true)?, "---------");
+        assert_eq!(simplified(&value, Kind::File, true)?, "---------");
         Ok(())
     }
     #[test]
@@ -1031,9 +1034,9 @@ mod tests {
             "default":"rwxrwxrwx"
         });
         for upper in [false, true] {
-            let projected = project(&value, Kind::Dir, upper)?;
-            assert_eq!(projected["perms"], "-wx-wx-wx");
-            assert_eq!(projected["default"], "-wx-wx-wx");
+            let simplified = simplified(&value, Kind::Dir, upper)?;
+            assert_eq!(simplified["perms"], "-wx-wx-wx");
+            assert_eq!(simplified["default"], "-wx-wx-wx");
         }
         Ok(())
     }
@@ -1044,9 +1047,9 @@ mod tests {
             "default":"rwxrwxrwx"
         });
         for upper in [false, true] {
-            let projected = translate(&v, Kind::Dir, upper)?;
-            assert!(projected.inherited_bound);
-            let default = projected.policy.default.as_ref().unwrap().base;
+            let simplified = simplify(&v, Kind::Dir, upper)?;
+            assert!(simplified.inherited_bound);
+            let default = simplified.policy.default.as_ref().unwrap().base;
             for requested in 0..=0o777 {
                 assert_eq!(
                     default & requested,
@@ -1055,8 +1058,8 @@ mod tests {
             }
         }
         v["perms"][0] = json!({"who":"everyone","allow":["read"],"inherit":["file","only"]});
-        assert!(translate(&v, Kind::Dir, false)?.inherited_bound);
-        assert!(translate(&v, Kind::Dir, true).is_err());
+        assert!(simplify(&v, Kind::Dir, false)?.inherited_bound);
+        assert!(simplify(&v, Kind::Dir, true).is_err());
         Ok(())
     }
     #[test]
@@ -1069,7 +1072,7 @@ mod tests {
         let deny = json!({"user":7,"deny":["read"],"inherit":below});
         let mut v = json!({"perms":[deny, "rwx------"],"default":default});
         for (upper, base) in [(false, "-wxrwxrwx"), (true, "rwxrwxrwx")] {
-            let out = project(&v, Kind::Dir, upper)?;
+            let out = simplified(&v, Kind::Dir, upper)?;
             let d = &out["default"];
             assert_eq!(last(d), base);
             assert_eq!(
@@ -1079,10 +1082,10 @@ mod tests {
             assert!(d[3].is_string(), "no limit is needed");
         }
         v["perms"][0] = json!({"group":12,"deny":["read"],"inherit":below});
-        let lower = project(&v, Kind::Dir, false)?;
+        let lower = simplified(&v, Kind::Dir, false)?;
         assert_eq!(lower["default"][3], json!({"limit":"-wx"}));
         assert_eq!(last(&lower["default"]), "-wxrwxrwx");
-        let upper = project(&v, Kind::Dir, true)?;
+        let upper = simplified(&v, Kind::Dir, true)?;
         assert_eq!(upper["default"][2]["allow"], "-wx");
         assert!(upper["default"][3].is_string());
         Ok(())
@@ -1098,9 +1101,9 @@ mod tests {
             "default":"rwxrwxrwx"
         });
         for permissive in [false, true] {
-            let dest = project(&source, Kind::Dir, permissive)?;
+            let dest = simplified(&source, Kind::Dir, permissive)?;
             assert_eq!(dest["perms"], "rwxr-x---");
-            let inherited = translate(&source, Kind::Dir, permissive)?
+            let inherited = simplify(&source, Kind::Dir, permissive)?
                 .policy
                 .default
                 .unwrap()
@@ -1111,7 +1114,7 @@ mod tests {
         }
         let mut masked = source.clone();
         masked["default"] = json!([{"user":7,"allow":"rwx"}, "rwxrwxrwx"]);
-        let dest = project(&masked, Kind::Dir, false)?;
+        let dest = simplified(&masked, Kind::Dir, false)?;
         let expected = json!([{"user":7,"allow":"rwx"}, {"limit":"r-x"}, "r--rwxr-x"]);
         assert_eq!(dest["default"], expected);
         Ok(())
@@ -1128,13 +1131,13 @@ mod tests {
             "default":"rwxrwxrwx"
         });
         for permissive in [false, true] {
-            let result = translate(&v, Kind::Dir, permissive)?;
+            let result = simplify(&v, Kind::Dir, permissive)?;
             assert_eq!(result.policy.default.unwrap().base, 0o333);
             assert!(!result.inherited_bound);
         }
         v["perms"][0]["inherit"] = json!(["file", "only", "once"]);
-        let lower = translate(&v, Kind::Dir, false)?;
-        let upper = translate(&v, Kind::Dir, true)?;
+        let lower = simplify(&v, Kind::Dir, false)?;
+        let upper = simplify(&v, Kind::Dir, true)?;
         assert!(lower.inherited_bound && upper.inherited_bound);
         for request in 0..=0o777 {
             for source in [0o333, 0o777] {
@@ -1149,7 +1152,7 @@ mod tests {
         Ok(())
     }
     #[test]
-    fn projection_retains_masked_rights_and_reports_behavior_changes() -> Result<()> {
+    fn simplifying_retains_masked_rights_and_reports_behavior_changes() -> Result<()> {
         let basic = [
             json!({"user":9,"allow":"rwx"}),
             json!({"limit":"r--"}),
@@ -1157,27 +1160,27 @@ mod tests {
         ];
         let rule = json!({"who":"owner","allow":["read"]});
         let v = json!([&[rule], &basic[..]].concat());
-        let result = translate(&v, Kind::File, false)?;
+        let result = simplify(&v, Kind::File, false)?;
         assert!(result.report(Kind::File, false).contains("unchanged"));
         assert_eq!(shown(&result.policy), json!(basic));
         let append = json!([{"who":"everyone","allow":["append"]}]);
         assert!(
-            translate(&append, Kind::File, false)?
+            simplify(&append, Kind::File, false)?
                 .report(Kind::File, false)
                 .contains("append")
         );
         assert!(
-            translate(&append, Kind::File, true)?
+            simplify(&append, Kind::File, true)?
                 .report(Kind::File, true)
                 .contains("write")
         );
         assert!(
-            translate(&append, Kind::Dir, false)?
+            simplify(&append, Kind::Dir, false)?
                 .report(Kind::Dir, false)
                 .contains("create folder")
         );
         assert!(
-            translate(&append, Kind::Dir, true)?
+            simplify(&append, Kind::Dir, true)?
                 .report(Kind::Dir, true)
                 .contains("create file")
         );
@@ -1186,8 +1189,8 @@ mod tests {
     #[test]
     fn separate_grants_do_not_satisfy_a_combined_request() {
         let v = json!([{"group":11,"allow":["read"]}, {"group":22,"allow":["write","append"]}]);
-        assert!(project(&v, Kind::File, false).is_ok());
-        let upper = project(&v, Kind::File, true).unwrap();
+        assert!(simplified(&v, Kind::File, false).is_ok());
+        let upper = simplified(&v, Kind::File, true).unwrap();
         let last = last(&upper).clone();
         assert_eq!(
             upper,

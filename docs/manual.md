@@ -23,14 +23,16 @@ newest version. There are downloads for:
 | --- | --- |
 | Linux, Windows | `x86_64`, and `aarch64`, which is ARM |
 | macOS | `aarch64`, which are all Macs with an Apple chip |
-| FreeBSD 15, OpenBSD 8.0, DragonFly BSD 6.4 | `x86_64` |
+| FreeBSD 14 and 15, OpenBSD 8.0, DragonFly BSD 6.4 | `x86_64` |
 
 For anything else, such as a Mac with an Intel processor, build it with `cargo`.
 
 - **Without `curl`:** start the line with `wget -qO-` on Linux, `fetch -o -` on
   FreeBSD and DragonFly BSD, or `ftp -o -` on OpenBSD.
 - **Only for yourself:** end the line with `| PREFIX=~/.local sh`.
-- **Windows** has to be Windows 10 version 1803, Windows Server 2019 or newer.
+- **Oldest supported systems:** Linux 5.14, macOS 15, Windows 11, Windows Server
+  2022, FreeBSD 14, DragonFly BSD 6.4, and only the newest OpenBSD. Older ones may
+  work, but nobody tests them. Linux before 5.6 cannot work. Building needs Rust 1.98.
 - **Uninstall:** delete `/usr/local/bin/metastore`, or on Windows the folder
   `%LOCALAPPDATA%\Programs\metastore-rs`.
 - **By hand:** download the archive for your system from the
@@ -90,7 +92,8 @@ commands exit 1 if something failed, or 2 if the snapshot or the command line is
 - **Only some paths.** `metastore restore etc/ssh` restores that path and
   everything below it. `diff` takes paths too. A path that is not in the snapshot
   is an error. `metastore save etc/ssh` updates or adds that path and keeps the
-  rest. To start over, delete the snapshot.
+  rest. If a saved path is gone, `save` removes it from the snapshot and says so,
+  unless nothing else is left. To start over, delete the snapshot.
 - **For scripts.** `metastore diff --json` prints one object for each
   [difference](#json), and `metastore diff -q` only sets the exit code.
 - **More or less in the snapshot.** The first line of `.metadata` says what is
@@ -103,7 +106,8 @@ commands exit 1 if something failed, or 2 if the snapshot or the command line is
   from `passwd`, `group` and `projid` in that folder. Use it with every
   command on a disk image, whose users have other numbers than yours.
 - **From Rust.** The crate `metastore-rs` is also a library, `metastore`, without
-  its own output or signal handlers. [src/lib.rs](https://github.com/mnalmahmud/metastore-rs/blob/main/src/lib.rs) has an example.
+  its own output or signal handlers. See its
+  [documentation](https://docs.rs/metastore-rs).
 
 ## Use with Git
 
@@ -194,6 +198,10 @@ The names are those of the snapshot, and `null` means that there is no value. Th
 property is `missing` for a path that does not exist, `type` if it is no longer a
 file or no longer a folder, and `unrecorded` if it is not in the snapshot. With
 `--prune`, it is `extra` for an empty folder that `restore --prune` would remove.
+
+A new version can add properties, and names in an object. So a script should skip
+those that it does not know. What is there now keeps its name and meaning, or the
+release notes say so.
 
 ## File times
 

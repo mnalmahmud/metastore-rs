@@ -8,10 +8,10 @@ use super::{checked, later, rules, status};
 use crate::{
     Result,
     accounts::SystemAccounts,
-    binding::{Evidence, Observation},
-    effect::Effect,
+    change::Change,
     entry::Entry,
     fields::Fields,
+    file_id::{FileId, FileStat},
     inspection::Notice,
     signals::Interrupts,
     time::Time,
@@ -87,7 +87,11 @@ pub(super) fn information<T: Default>(f: &File, class: FILE_INFO_BY_HANDLE_CLASS
     })?;
     Ok(out)
 }
-pub(super) fn inform<T>(f: &File, class: FILE_INFO_BY_HANDLE_CLASS, value: &T) -> io::Result<()> {
+pub(super) fn set_information<T>(
+    f: &File,
+    class: FILE_INFO_BY_HANDLE_CLASS,
+    value: &T,
+) -> io::Result<()> {
     let size = size_of::<T>() as u32;
     // SAFETY: each caller names the class that reads a `T`.
     checked(unsafe {
@@ -165,18 +169,18 @@ fn open(dir: &File, name: &Path, access: u32) -> io::Result<File> {
 }
 
 /// Open the same file or folder once more, with the rights that one change needs.
-pub(super) fn again(f: &File, access: u32) -> io::Result<File> {
+pub(super) fn reopen_with(f: &File, access: u32) -> io::Result<File> {
     open(f, Path::new("."), access)
 }
 
 /// Windows counts steps of 100 nanoseconds from the year 1601.
-const SECOND: i64 = 10_000_000;
-const UNIX_EPOCH: i64 = 11_644_473_600;
+const TICKS_PER_SECOND: i64 = 10_000_000;
+const SECONDS_1601_TO_1970: i64 = 11_644_473_600;
 /// Seconds since 1970 and nanoseconds.
 fn time(ticks: i64) -> (i64, i64) {
     (
-        ticks.div_euclid(SECOND) - UNIX_EPOCH,
-        ticks.rem_euclid(SECOND) * 100,
+        ticks.div_euclid(TICKS_PER_SECOND) - SECONDS_1601_TO_1970,
+        ticks.rem_euclid(TICKS_PER_SECOND) * 100,
     )
 }
 /// The file type as in a Unix mode.
@@ -199,7 +203,7 @@ fn kind(attributes: u32, tag: u32) -> u32 {
         _ => 0o040000,
     }
 }
-pub fn observe(f: &File) -> io::Result<(Evidence, Observation)> {
+pub fn observe(f: &File) -> io::Result<(FileId, FileStat)> {
     let basic: FILE_BASIC_INFO = information(f, FileBasicInfo)?;
     let standard: FILE_STANDARD_INFO = information(f, FileStandardInfo)?;
     let mut tag = 0;
@@ -222,7 +226,7 @@ pub fn observe(f: &File) -> io::Result<(Evidence, Observation)> {
     };
     let (seconds, nanoseconds) = time(basic.CreationTime);
     let kind = kind(basic.FileAttributes, tag);
-    let evidence = Evidence {
+    let file_id = FileId {
         // NTFS uses only the lower half. ReFS has the folder in the upper one and
         // counts from a small number in both, so they do not get mixed up.
         node: (
@@ -233,7 +237,7 @@ pub fn observe(f: &File) -> io::Result<(Evidence, Observation)> {
         birth: Some((seconds, nanoseconds as u32)),
         kind,
     };
-    let seen = Observation {
+    let seen = FileStat {
         // Access lists say who may do what, so this only says "private".
         mode: kind | if kind == 0o040000 { 0o700 } else { 0o600 },
         uid: 0,
@@ -243,11 +247,11 @@ pub fn observe(f: &File) -> io::Result<(Evidence, Observation)> {
         changed: time(basic.ChangeTime),
         modified: time(basic.LastWriteTime),
     };
-    Ok((evidence, seen))
+    Ok((file_id, seen))
 }
 /// Look up one name without opening its contents.
-pub fn evidence_at(dir: &File, name: &Path) -> io::Result<Evidence> {
-    Evidence::read(&open(dir, name, LOOK)?)
+pub fn file_id_at(dir: &File, name: &Path) -> io::Result<FileId> {
+    FileId::read(&open(dir, name, LOOK)?)
 }
 pub fn open_directory(path: &Path) -> io::Result<File> {
     std::fs::OpenOptions::new()
@@ -291,7 +295,7 @@ pub fn open_regular(dir: &File, name: &Path, write: bool) -> Result<Option<File>
         false => FILE_GENERIC_READ,
     };
     let file = open(dir, name, access)?;
-    if Evidence::read(&file)? != Evidence::read(&look)? {
+    if FileId::read(&file)? != FileId::read(&look)? {
         return Err("file replaced during open".into());
     }
     Ok(Some(file))
@@ -308,10 +312,10 @@ fn remove(dir: &File, name: &Path, kind: u32) -> io::Result<()> {
     let info = FILE_DISPOSITION_INFO_EX {
         Flags: FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
     };
-    match inform(&file, FileDispositionInfoEx, &info) {
+    match set_information(&file, FileDispositionInfoEx, &info) {
         Err(err) if unknown(&err) => {
             let info = FILE_DISPOSITION_INFO { DeleteFile: 1 };
-            inform(&file, FileDispositionInfo, &info)
+            set_information(&file, FileDispositionInfo, &info)
         }
         answer => answer,
     }
@@ -375,7 +379,7 @@ pub fn rename(dir: &File, from: &Path, to: &Path) -> io::Result<()> {
 /// Make sure that a new name in a directory survives a crash.
 pub fn sync_directory(dir: &File) -> io::Result<()> {
     // Windows wants the right to change what it writes to disk.
-    match again(dir, FILE_ADD_FILE)?.sync_all() {
+    match reopen_with(dir, FILE_ADD_FILE)?.sync_all() {
         // A server writes its folders when it wants to.
         Err(err) if unknown(&err) => Ok(()),
         answer => answer,
@@ -452,7 +456,7 @@ pub fn pseudo_filesystem(_: &File) -> io::Result<bool> {
 pub fn give_to_owner(file: &File, _: &File) -> Result<()> {
     rules::Acl::INHERITED.write(file, false)
 }
-pub fn owned(_: &Observation) -> bool {
+pub fn owned(_: &FileStat) -> bool {
     false
 }
 pub fn is_root() -> bool {
@@ -462,7 +466,7 @@ pub fn is_root() -> bool {
 // What is left of Unix modes: every file is private, and its rules say who else
 // has access.
 pub const ENTER: u32 = 0o500;
-pub fn umask() -> Result<u32> {
+pub fn probe_umask() -> Result<u32> {
     Ok(0o077)
 }
 pub fn inherits_acl(_: &File) -> Result<bool> {
@@ -487,20 +491,20 @@ pub fn put_attribute(_: &File, _: &str, _: Option<&[u8]>) -> Result<()> {
 
 pub struct Object {
     pub handle: File,
-    pub evidence: Evidence,
-    pub meta: Observation,
+    pub file_id: FileId,
+    pub meta: FileStat,
     /// The contents of this file or folder may not be read.
     closed: bool,
     /// Set by restore. Each change then asks for the right it needs, as an owner
     /// may repair the rules of a file without being able to read it.
-    pub prepared: bool,
+    pub for_restore: bool,
 }
 impl Object {
     pub fn inspect(root: &File, p: &Path) -> io::Result<Self> {
         let dir = parent(root, p)?;
         let name = p.file_name().map_or(Path::new("."), Path::new);
         let mut handle = open(&dir, name, LOOK)?;
-        let (evidence, meta) = observe(&handle)?;
+        let (file_id, meta) = observe(&handle)?;
         // Rules can be readable while the contents are not.
         let mut closed = true;
         let mut wanted = vec![(LOOK | READ_CONTROL, true)];
@@ -516,7 +520,7 @@ impl Object {
                 Err(err) if err.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) => continue,
                 file => handle = file?,
             }
-            if Evidence::read(&handle)? != evidence {
+            if FileId::read(&handle)? != file_id {
                 return Err(io::Error::other("object changed during open"));
             }
             closed = without;
@@ -524,15 +528,15 @@ impl Object {
         }
         Ok(Self {
             handle,
-            evidence,
+            file_id,
             meta,
             closed,
-            prepared: false,
+            for_restore: false,
         })
     }
-    pub fn now(&self) -> Result<Observation> {
-        let (evidence, seen) = observe(&self.handle)?;
-        if !self.evidence.is(evidence) {
+    pub fn now(&self) -> Result<FileStat> {
+        let (file_id, seen) = observe(&self.handle)?;
+        if !self.file_id.is(file_id) {
             return Err("object replaced".into());
         }
         Ok(seen)
@@ -540,8 +544,8 @@ impl Object {
     pub fn link_count(&self) -> Result<u64> {
         Ok(self.now()?.links)
     }
-    pub fn prepare(&mut self) -> Result<()> {
-        self.prepared = true;
+    pub fn ensure_readable(&mut self) -> Result<()> {
+        self.for_restore = true;
         Ok(())
     }
     pub fn directory(&self) -> Result<&File> {
@@ -558,7 +562,7 @@ impl Object {
         self.view().map(Some)
     }
     pub fn access(&self) -> Result<&File> {
-        if self.closed && !self.prepared {
+        if self.closed && !self.for_restore {
             return Err(io::Error::from(io::ErrorKind::PermissionDenied).into());
         }
         self.view()
@@ -570,9 +574,9 @@ impl Object {
         Err(later("changing owners"))
     }
     pub fn set_modified(&self, time: Time) -> Result<()> {
-        let seconds = time.seconds.checked_add(UNIX_EPOCH);
+        let seconds = time.seconds.checked_add(SECONDS_1601_TO_1970);
         let ticks = seconds
-            .and_then(|n| n.checked_mul(SECOND))
+            .and_then(|n| n.checked_mul(TICKS_PER_SECOND))
             .and_then(|n| n.checked_add(i64::from(time.nanoseconds) / 100))
             // Zero and less have other meanings.
             .filter(|n| *n > 0)
@@ -581,8 +585,8 @@ impl Object {
             LastWriteTime: ticks,
             ..Default::default()
         };
-        let writer = again(&self.handle, FILE_WRITE_ATTRIBUTES)?;
-        Ok(inform(&writer, FileBasicInfo, &info)?)
+        let writer = reopen_with(&self.handle, FILE_WRITE_ATTRIBUTES)?;
+        Ok(set_information(&writer, FileBasicInfo, &info)?)
     }
     pub fn chmod(&self, _: u32) -> Result<()> {
         Err(later("Unix modes"))
@@ -599,9 +603,9 @@ pub fn capture(
     Ok(())
 }
 /// Make a change that only this system has.
-pub fn apply(effect: &Effect, f: &File) -> Result<()> {
-    match effect {
-        Effect::WindowsOwner(before, after) => rules::set_owner(f, before, after),
+pub fn apply(change: &Change, f: &File) -> Result<()> {
+    match change {
+        Change::WindowsOwner(before, after) => rules::set_owner(f, before, after),
         _ => unreachable!("never planned on this system"),
     }
 }

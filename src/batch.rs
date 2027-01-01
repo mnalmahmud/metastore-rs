@@ -7,16 +7,16 @@ use std::{
 };
 
 #[derive(PartialEq, Eq)]
-pub struct Change {
+pub struct AttributeChange {
     pub key: Vec<u8>,
     pub before: Option<Vec<u8>>,
     pub after: Option<Vec<u8>>,
 }
 #[derive(PartialEq, Eq)]
 pub struct Batch {
-    sets: Vec<Change>,
+    sets: Vec<AttributeChange>,
     // Kept apart, because a removal can make room for a refused value.
-    removals: Vec<Change>,
+    removals: Vec<AttributeChange>,
 }
 
 /// Where one object keeps its attributes.
@@ -24,7 +24,7 @@ pub trait Store {
     fn get(&self, key: &[u8]) -> io::Result<Option<Vec<u8>>>;
     fn put(&self, key: &[u8], value: Option<&[u8]>, exists: bool) -> io::Result<()>;
 }
-impl Change {
+impl AttributeChange {
     fn restore(&self, store: &impl Store) -> Result<()> {
         let current = store.get(&self.key)?;
         if current == self.before {
@@ -42,7 +42,7 @@ impl Change {
 }
 impl Batch {
     /// Collect the changes, or nothing if every value already matches.
-    fn new(changes: Vec<Change>) -> Option<Self> {
+    fn new(changes: Vec<AttributeChange>) -> Option<Self> {
         let (sets, removals): (Vec<_>, _) = changes.into_iter().partition(|c| c.after.is_some());
         (!sets.is_empty() || !removals.is_empty()).then_some(Self { sets, removals })
     }
@@ -61,7 +61,7 @@ impl Batch {
                 continue;
             };
             if before.as_deref() != after {
-                changes.push(Change {
+                changes.push(AttributeChange {
                     key,
                     before,
                     after: after.map(<[u8]>::to_vec),
@@ -70,7 +70,7 @@ impl Batch {
         }
         if wanted.is_complete() {
             changes.extend(live.into_iter().filter_map(|(name, value)| {
-                Some(Change {
+                Some(AttributeChange {
                     key: key(&name)?,
                     before: Some(value),
                     after: None,
@@ -79,14 +79,14 @@ impl Batch {
         }
         Self::new(changes)
     }
-    pub fn changes(&self) -> impl Iterator<Item = &Change> {
+    pub fn changes(&self) -> impl Iterator<Item = &AttributeChange> {
         self.sets.iter().chain(&self.removals)
     }
     pub fn apply(&self, store: &impl Store) -> Result<()> {
         let mut attempted = BTreeSet::new();
         let mut removals = self.removals.iter();
         let result = (|| -> Result<()> {
-            let mut apply = |op: &Change| -> Result<()> {
+            let mut apply = |op: &AttributeChange| -> Result<()> {
                 crate::signals::Interrupts::check()?;
                 if store.get(&op.key).map_err(|err| {
                     let text = format!("cannot check {}: {err}", encode(&op.key));
@@ -142,7 +142,7 @@ impl Batch {
             let mut failures = vec![];
 
             // Release new allocations before restoring previously removed keys.
-            let releases = |op: &&Change| {
+            let releases = |op: &&AttributeChange| {
                 op.before.as_ref().map_or(0, Vec::len) <= op.after.as_ref().map_or(0, Vec::len)
             };
             for op in self
@@ -205,12 +205,12 @@ mod tests {
     }
     fn capacity_case(faults: &[(usize, Errno)]) -> (Batch, Fake) {
         let batch = Batch {
-            sets: vec![Change {
+            sets: vec![AttributeChange {
                 key: b"new".to_vec(),
                 before: None,
                 after: Some(vec![1]),
             }],
-            removals: vec![Change {
+            removals: vec![AttributeChange {
                 key: b"old".to_vec(),
                 before: Some(vec![2]),
                 after: None,

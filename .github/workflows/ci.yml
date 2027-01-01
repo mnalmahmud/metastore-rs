@@ -61,6 +61,10 @@ jobs:
           minimum=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)
           rustup toolchain install "$minimum" --profile minimal
           cargo "+$minimum" check --locked --all-targets
+      - name: Check the library without the program
+        run: cargo check --locked --lib --no-default-features
+      - name: Check the API docs
+        run: cargo rustdoc --locked --lib -- -D warnings
 
   # Each system lints for itself, because the linter only sees the code for its system.
   linux:
@@ -115,9 +119,14 @@ jobs:
           done
 
   macos:
+    name: macos (${{ matrix.os }})
     needs: checks
     if: needs.checks.outputs.macos == 'true'
-    runs-on: macos-26
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26, xcode-27] # the last one is macOS 27
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
       - *checkout
@@ -127,13 +136,14 @@ jobs:
       - *root
 
   windows:
-    name: windows (${{ matrix.arch }})
+    name: windows (${{ matrix.os }})
     needs: checks
     if: needs.checks.outputs.windows == 'true'
     strategy:
       fail-fast: false
       matrix:
         include:
+          - { arch: x86_64, os: windows-2022 }
           - { arch: x86_64, os: windows-2025 }
           - { arch: aarch64, os: windows-11-arm }
     runs-on: ${{ matrix.os }}
@@ -147,6 +157,8 @@ jobs:
       - name: Run tests on ReFS, a new disk and a network drive
         if: matrix.arch == 'x86_64' # they do not depend on the processor
         shell: pwsh
+        env:
+          OS_IMAGE: ${{ matrix.os }}
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           function check($where, $skip) {
@@ -164,7 +176,8 @@ jobs:
           }
           # The tests expect the rules of drive C, where Everyone has none.
           icacls R:\tmp /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX'
-          check R:\tmp
+          # On Server 2022, ReFS does not replace a file that is in use.
+          check R:\tmp $(if ($env:OS_IMAGE -eq 'windows-2022') { '--skip', 'a_file_in_use' })
           # A new disk also has a rule for whoever creates a file, which every
           # folder keeps as its own.
           check N:\tmp @('--skip', 'rules_are_recorded_and_compared')
@@ -174,13 +187,16 @@ jobs:
           check \\localhost\share @('--skip', 'junction', '--skip', 'names_never_leave', '--skip', 'a_file_in_use')
 
   bsd:
-    name: bsd (${{ matrix.bsd }})
+    name: bsd (${{ matrix.bsd }} ${{ matrix.version }})
     needs: checks
     if: needs.checks.outputs.bsd == 'true'
     strategy:
       fail-fast: false
       matrix:
         include:
+          - bsd: freebsd
+            version: '14.5'
+            install: pkg install -y rust git
           - bsd: freebsd
             version: '15.2'
             install: pkg install -y rust git

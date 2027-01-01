@@ -4,7 +4,7 @@
 #![forbid(unsafe_code)]
 use crate::{
     Result,
-    binding::{Evidence, Folder},
+    file_id::{FileId, Folder},
     native::Object,
     snapshot::display,
 };
@@ -21,7 +21,7 @@ type Key<'a> = (&'a Path, (u64, u64));
 #[derive(Default)]
 pub struct Spellings<'a> {
     // Only restore may briefly open a directory its owner cannot read.
-    temporary: bool,
+    lend_access: bool,
     first: HashMap<Key<'a>, &'a Path>,
     /// For files with several recorded names, which name in the folder is whose.
     links: HashMap<(&'a Path, OsString), &'a Path>,
@@ -40,9 +40,9 @@ fn literal<'n>(names: &'n HashSet<OsString>, name: &OsStr) -> Option<&'n OsStrin
 }
 
 impl<'a> Spellings<'a> {
-    pub fn new(temporary: bool) -> Self {
+    pub fn new(lend_access: bool) -> Self {
         Self {
-            temporary,
+            lend_access,
             ..Self::default()
         }
     }
@@ -52,8 +52,8 @@ impl<'a> Spellings<'a> {
     fn names(&mut self, root: &File, parent: &'a Path) -> Result<Option<&HashSet<OsString>>> {
         if let std::collections::hash_map::Entry::Vacant(slot) = self.literal.entry(parent) {
             let mut obj = Object::inspect(root, crate::relpath::or_top(parent))?;
-            if self.temporary {
-                let _ = obj.prepare();
+            if self.lend_access {
+                let _ = obj.ensure_readable();
             }
             let mut names = HashSet::new();
             let listed = obj.access().and_then(|dir| {
@@ -91,13 +91,13 @@ impl<'a> Spellings<'a> {
 
     pub fn lookup(&mut self, root: &File, p: &'a Path) -> Result<()> {
         // Missing or inaccessible historical entries are classified
-        // by selection and binding inspection.
+        // by selection and inspection.
         self.folder
-            .evidence(root, p)
+            .file_id(root, p)
             .map_or(Ok(()), |found| self.record(root, p, found))
     }
 
-    pub fn record(&mut self, root: &File, p: &'a Path, found: Evidence) -> Result<()> {
+    pub fn record(&mut self, root: &File, p: &'a Path, found: FileId) -> Result<()> {
         let (Some(parent), Some(_)) = (p.parent(), p.file_name()) else {
             return Ok(());
         };
@@ -134,7 +134,7 @@ impl<'a> Spellings<'a> {
         let (Some(parent), Some(own)) = (path.parent(), path.file_name()) else {
             return Ok(());
         };
-        let Some(&first) = self.first.get(&(parent, obj.evidence.node)) else {
+        let Some(&first) = self.first.get(&(parent, obj.file_id.node)) else {
             return Ok(());
         };
         if first == path {
@@ -155,7 +155,7 @@ impl<'a> Spellings<'a> {
             }) {
                 path.pop();
                 crate::relpath::push(path, name);
-                if Object::inspect(root, path)?.evidence != obj.evidence {
+                if Object::inspect(root, path)?.file_id != obj.file_id {
                     return Err(format!("{}: directory entry changed", display(path)).into());
                 }
             }

@@ -18,6 +18,20 @@ fn missing_tracked_file_is_retained() {
     t.run(1, &["diff"]);
 }
 #[test]
+fn a_named_path_leaves_the_snapshot_with_git() {
+    let t = Tree::git();
+    t.file("other", 0o600);
+    t.tool("git", &["add", "other"]);
+    t.run(0, &["save", "item", "other"]);
+    let old = t.snapshot();
+    fs::remove_file(t.path("other")).unwrap();
+    t.run(0, &["save"]);
+    assert_eq!(old, t.snapshot());
+    t.tool("git", &["rm", "-q", "--cached", "other"]);
+    t.run(0, &["save"]);
+    assert!(!t.snapshot().contains("other"));
+}
+#[test]
 fn git_exclusion_sources_and_parent_rules() {
     let t = Tree::new();
     t.tool("git", &["init", "-q"]);
@@ -470,4 +484,24 @@ fn symlinked_ignore_sources_follow_git() {
         "{text}"
     );
     assert!(text.contains(r#""nested""#), "{text}");
+}
+
+#[test]
+fn every_merge_conflict_is_named() {
+    let t = Tree::new();
+    t.tool("git", &["init", "-q"]);
+    for name in ["item", "other"] {
+        t.file(name, 0o600);
+        t.tool("git", &["add", name]);
+    }
+    t.run(0, &["save"]);
+    conflict(&t, "item");
+    conflict(&t, "other");
+    let text = stderr(&t.run(1, &["restore"]));
+    for name in ["item", "other"] {
+        assert!(
+            text.contains(&format!("{name}: merge conflict, left out")),
+            "{text}"
+        );
+    }
 }

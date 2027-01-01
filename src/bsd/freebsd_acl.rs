@@ -3,7 +3,7 @@ pub mod nfs4;
 use super::sys::{Owned, Ptr, checked};
 use crate::{
     Result,
-    permissions::{ACCESS, DEFAULT},
+    permission_plan::{ACCESS, DEFAULT},
 };
 use std::{collections::BTreeMap, fs::File, io, os::fd::AsRawFd};
 
@@ -96,7 +96,7 @@ pub fn acl(file: &File, key: &str) -> Result<Option<Vec<u8>>> {
         raw.extend(bits.to_le_bytes());
         raw.extend(id.to_le_bytes());
     }
-    crate::permissions::decode_acl(&raw, None)?;
+    crate::permission_plan::decode_acl(&raw, None)?;
     Ok(Some(raw))
 }
 pub fn set_acl(f: &File, key: &str, value: Option<&[u8]>) -> Result<()> {
@@ -113,7 +113,7 @@ pub fn set_acl(f: &File, key: &str, value: Option<&[u8]>) -> Result<()> {
     if key == ACCESS && raw.len() == 28 && nfs4::nontrivial(f)? {
         return nfs4::close(f, f.metadata()?.is_dir());
     }
-    crate::permissions::decode_acl(raw, None)?;
+    crate::permission_plan::decode_acl(raw, None)?;
     let rows = raw[4..].as_chunks::<8>().0;
     // SAFETY: acl_create_entry can replace the owned pointer. All entry
     // pointers and permission sets expire before the next allocation.

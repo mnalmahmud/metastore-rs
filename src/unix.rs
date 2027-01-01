@@ -1,10 +1,10 @@
 //! Calls that every Unix system has. `native` passes them on.
 #[allow(unsafe_code)]
 mod accounts;
-pub mod protected;
+pub mod lent_access;
 #[allow(unsafe_code)]
 mod signals;
-use crate::{Result, binding::Observation, rules, signals::Interrupts, time::Time};
+use crate::{Result, file_id::FileStat, rules, signals::Interrupts, time::Time};
 pub use accounts::{group_id, group_name, user_id, user_name};
 use rustix::{
     fs::{self, Access, AtFlags, FileType, FlockOperation, Mode, OFlags},
@@ -43,6 +43,22 @@ pub fn create_directory(dir: &File, name: &Path) -> io::Result<()> {
 }
 pub fn remove_directory(dir: &File, name: &Path) -> io::Result<()> {
     Ok(fs::unlinkat(dir, name, AtFlags::REMOVEDIR)?)
+}
+/// Ask a shell, which starts with the mask of this process. Not every system can
+/// tell it in another way.
+#[cfg(any(not(target_os = "linux"), test))]
+pub fn umask_of_shell() -> Result<u32> {
+    let out = std::process::Command::new("/bin/sh")
+        .args(["-c", "umask"])
+        // Variables can replace the command.
+        .env_clear()
+        .stdin(std::process::Stdio::null())
+        .output()?;
+    let mask = u32::from_str_radix(str::from_utf8(&out.stdout)?.trim_ascii(), 8)?;
+    if !out.status.success() || mask > 0o777 {
+        return Err("no umask from /bin/sh".into());
+    }
+    Ok(mask)
 }
 /// Make sure that a new name in a directory survives a crash.
 pub fn sync_directory(dir: &File) -> io::Result<()> {
@@ -110,7 +126,7 @@ pub fn met_link(err: &io::Error) -> bool {
 pub fn chown(file: &File, user: u32, group: u32) -> io::Result<()> {
     std::os::unix::fs::fchown(file, Some(user), Some(group))
 }
-pub fn owned(m: &Observation) -> bool {
+pub fn owned(m: &FileStat) -> bool {
     m.uid == geteuid().as_raw()
 }
 pub fn is_root() -> bool {

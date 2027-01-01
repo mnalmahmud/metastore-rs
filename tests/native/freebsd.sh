@@ -71,6 +71,7 @@ done
 chflags dump parent/item
 chmod -h 777 parent/link
 rmextattr user note parent/item
+rmextattr system note parent/item
 setfacl -b parent/item
 setfacl -k parent
 chown 0:0 parent/item
@@ -82,6 +83,7 @@ test "$(stat -f '%u:%g:%Lp' parent/item)" = 101:102:640
 getfacl -n parent/item | grep -q 'user:103:r--'
 getfacl -d parent | grep -q 'group::r-x'
 getextattr -q user note parent/item | grep -q hello
+getextattr -q system note parent/item | grep -q hidden
 stat -f %Sf parent/item | grep -q nodump
 test -L parent/link
 test "$(stat -f %Lp parent/link)" = 621

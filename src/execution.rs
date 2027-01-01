@@ -1,11 +1,11 @@
-//! Run one object's effects in dependency order. A refused effect leaves
+//! Run one object's changes in dependency order. A refused change leaves
 //! independent properties alone and is reported with whatever it blocks.
 #![forbid(unsafe_code)]
 use crate::{
     Result,
-    effect::Effect,
-    permissions::Access,
-    plan::{Identities, Standing},
+    change::Change,
+    permission_plan::AccessPlan,
+    plan::{Identities, IdentityState},
     report::{Component, Problem, Unsupported},
 };
 
@@ -16,38 +16,38 @@ pub struct Execution {
     pub ids: Identities,
     pub problems: Vec<Problem>,
     /// Changes that only the attempt showed to be unavailable here.
-    pub unsupported: Vec<(Effect, String)>,
+    pub unsupported: Vec<(Change, String)>,
 }
 impl Execution {
-    /// Apply ordered effects. A lost binding or cancellation stops the
+    /// Apply ordered changes. A replaced file or cancellation stops the
     /// object. After a refused identity, `replan` supplies the permissions
     /// that remain safe under the identities the object really has.
     pub fn run(
         &mut self,
-        ops: Vec<Effect>,
+        ops: Vec<Change>,
         mut validate: impl FnMut() -> Result<()>,
-        mut apply: impl FnMut(&Effect) -> Result<()>,
-        mut replan: impl FnMut(Identities) -> Result<Access>,
+        mut apply: impl FnMut(&Change) -> Result<()>,
+        mut replan: impl FnMut(Identities) -> Result<AccessPlan>,
     ) -> Result<()> {
         let planned = self.ids;
         let mut settled = false;
-        let mut unavailable: Vec<Effect> = vec![];
+        let mut unavailable: Vec<Change> = vec![];
         let mut queue = std::collections::VecDeque::from(ops);
         loop {
             // Replan even when no permission change was planned. A matching
             // mode can still be too open for the group that remains.
-            let identity = matches!(queue.front(), Some(Effect::Owner(_) | Effect::Group(_)));
+            let identity = matches!(queue.front(), Some(Change::Owner(_) | Change::Group(_)));
             if !settled && !identity && self.ids != planned {
                 settled = true;
                 queue.retain(|e| !e.permissions());
                 match replan(self.ids) {
                     Ok(access) => {
                         self.problems.extend(access.withheld);
-                        for effect in access.effects.into_iter().rev() {
-                            queue.push_front(effect);
+                        for change in access.changes.into_iter().rev() {
+                            queue.push_front(change);
                         }
                         // Attributes still go before a mode that forbids writing.
-                        queue.make_contiguous().sort_by_key(Effect::rank);
+                        queue.make_contiguous().sort_by_key(Change::rank);
                     }
                     Err(err) => self.problems.push(Problem::new(Component::Perms, err)),
                 }
@@ -62,14 +62,14 @@ impl Execution {
             } else {
                 None
             };
-            if let Effect::Flags(before, after) = op
+            if let Change::Flags(before, after) = op
                 && matches!(blocked, Some("project"))
             {
                 let inherit = crate::flags::PROJECT_INHERIT;
                 let reason = "project_inherit not changed, it depends on the project";
                 self.problems.push(Problem::new(Component::Flags, reason));
                 if after & !inherit != before {
-                    queue.push_front(Effect::Flags(before, after & !inherit));
+                    queue.push_front(Change::Flags(before, after & !inherit));
                 }
                 continue;
             }
@@ -93,8 +93,8 @@ impl Execution {
                 self.problems
                     .push(Problem::refused(op.component(), err.as_ref()));
                 match op {
-                    Effect::Owner(_) => self.ids.owner = Standing::Refused,
-                    Effect::Group(_) => self.ids.group = Standing::Refused,
+                    Change::Owner(_) => self.ids.owner = IdentityState::Refused,
+                    Change::Group(_) => self.ids.group = IdentityState::Refused,
                     _ => unavailable.push(op),
                 }
             }
@@ -111,7 +111,7 @@ pub struct CombinedFailure {
 }
 
 // Preserve both causes even if verification or protection cleanup also fails.
-pub fn finish<T>(update: Result<T>, check: Result<()>) -> Result<T> {
+pub fn combine_errors<T>(update: Result<T>, check: Result<()>) -> Result<T> {
     match (update, check) {
         (Err(primary), Err(secondary)) => Err(Box::new(CombinedFailure { primary, secondary })),
         (result, Ok(())) => result,
@@ -124,16 +124,16 @@ mod tests {
     use super::*;
     use crate::time::Time;
     const SETTLED: Identities = Identities {
-        owner: Standing::Established,
-        group: Standing::Established,
+        owner: IdentityState::Established,
+        group: IdentityState::Established,
     };
-    fn unrelated() -> Effect {
-        Effect::Flags(0, 0)
+    fn unrelated() -> Change {
+        Change::Flags(0, 0)
     }
     fn run(
-        ops: Vec<Effect>,
-        apply: impl FnMut(&Effect) -> Result<()>,
-        access: impl FnMut(Identities) -> Result<Access>,
+        ops: Vec<Change>,
+        apply: impl FnMut(&Change) -> Result<()>,
+        access: impl FnMut(Identities) -> Result<AccessPlan>,
     ) -> Vec<Component> {
         let mut run = Execution {
             ids: SETTLED,
@@ -146,28 +146,28 @@ mod tests {
     #[test]
     fn refused_identity_replaces_the_planned_policy() {
         let ops = vec![
-            Effect::Group(1),
-            Effect::Owner(1),
-            Effect::Acl(crate::permissions::ACCESS, None),
-            Effect::Mode(0o4640),
+            Change::Group(1),
+            Change::Owner(1),
+            Change::Acl(crate::permission_plan::ACCESS, None),
+            Change::Mode(0o4640),
             unrelated(),
         ];
         let mut applied = vec![];
         let problems = run(
             ops,
             |op| match op {
-                Effect::Group(_) => Err("denied".into()),
-                Effect::Acl(..) | Effect::Mode(0o4640) => panic!("policy was not replanned"),
+                Change::Group(_) => Err("denied".into()),
+                Change::Acl(..) | Change::Mode(0o4640) => panic!("policy was not replanned"),
                 _ => {
                     applied.push(op.component());
                     Ok(())
                 }
             },
             |ids| {
-                assert_eq!(ids.group, Standing::Refused);
-                assert_eq!(ids.owner, Standing::Established);
-                Ok(Access {
-                    effects: vec![Effect::Mode(0o600)],
+                assert_eq!(ids.group, IdentityState::Refused);
+                assert_eq!(ids.owner, IdentityState::Established);
+                Ok(AccessPlan {
+                    changes: vec![Change::Mode(0o600)],
                     withheld: vec![Problem::new(Component::Perms, "group")],
                 })
             },
@@ -186,50 +186,50 @@ mod tests {
         };
         // Clearing protection comes first, and setting flags stays last.
         let ops = vec![
-            Effect::Flags(3, 2),
-            Effect::Owner(1),
-            Effect::Time(time, time),
-            Effect::Flags(2, 4),
+            Change::Flags(3, 2),
+            Change::Owner(1),
+            Change::Time(time, time),
+            Change::Flags(2, 4),
         ];
         let mut applied = vec![];
         run(
             ops,
             |op| {
                 applied.push(match op {
-                    Effect::Owner(_) => return Err("denied".into()),
-                    Effect::Flags(before, _) => *before,
+                    Change::Owner(_) => return Err("denied".into()),
+                    Change::Flags(before, _) => *before,
                     op => op.rank().into(),
                 });
                 Ok(())
             },
             |_| {
-                let mut effects = vec![Effect::Mode(0o444)];
-                effects.insert(0, Effect::Special(0));
-                Ok(Access {
-                    effects,
+                let mut changes = vec![Change::Mode(0o444)];
+                changes.insert(0, Change::Special(0));
+                Ok(AccessPlan {
+                    changes,
                     withheld: vec![],
                 })
             },
         );
-        let rank = |e: Effect| u32::from(e.rank());
-        let (mode, special) = (rank(Effect::Mode(0)), rank(Effect::Special(0)));
+        let rank = |e: Change| u32::from(e.rank());
+        let (mode, special) = (rank(Change::Mode(0)), rank(Change::Special(0)));
         assert_eq!(
             applied,
-            [3, mode, special, rank(Effect::Time(time, time)), 2]
+            [3, mode, special, rank(Change::Time(time, time)), 2]
         );
     }
     #[test]
     fn failed_access_acl_blocks_mode_but_not_time() {
         let ops = vec![
-            Effect::Acl(crate::permissions::ACCESS, None),
-            Effect::Mode(0o600),
+            Change::Acl(crate::permission_plan::ACCESS, None),
+            Change::Mode(0o600),
             unrelated(),
         ];
         let problems = run(
             ops,
             |op| match op {
-                Effect::Acl(..) => Err("denied".into()),
-                Effect::Mode(_) => panic!("access mask must remain unchanged"),
+                Change::Acl(..) => Err("denied".into()),
+                Change::Mode(_) => panic!("access mask must remain unchanged"),
                 _ => Ok(()),
             },
             |_| panic!("identities are unchanged"),
@@ -247,9 +247,9 @@ mod tests {
         ] {
             let mut written = None;
             let problems = run(
-                vec![Effect::Project(0, 7), Effect::Flags(0, wanted)],
+                vec![Change::Project(0, 7), Change::Flags(0, wanted)],
                 |op| match op {
-                    Effect::Flags(_, after) => {
+                    Change::Flags(_, after) => {
                         written = Some(*after);
                         Ok(())
                     }
@@ -262,7 +262,7 @@ mod tests {
         }
     }
     #[test]
-    fn lost_binding_or_interruption_stops_the_object() {
+    fn a_replaced_file_or_interruption_stops_the_object() {
         for kind in [std::io::ErrorKind::Interrupted, std::io::ErrorKind::Other] {
             let mut run = Execution {
                 ids: SETTLED,
@@ -270,12 +270,12 @@ mod tests {
                 unsupported: vec![],
             };
             let result = run.run(
-                vec![Effect::Mode(0o600), unrelated()],
+                vec![Change::Mode(0o600), unrelated()],
                 || Err(std::io::Error::from(kind).into()),
-                |_| panic!("stale binding"),
+                |_| panic!("the file was replaced"),
                 |_| panic!("identities are unchanged"),
             );
-            let err = finish(result, Err("cleanup".into())).unwrap_err();
+            let err = combine_errors(result, Err("cleanup".into())).unwrap_err();
             let combined = err.downcast_ref::<CombinedFailure>().unwrap();
             assert_eq!(combined.secondary.to_string(), "cleanup");
             let source = combined.primary.downcast_ref::<std::io::Error>().unwrap();
@@ -286,20 +286,20 @@ mod tests {
     #[test]
     fn privilege_and_flag_dependencies() {
         use crate::flags::PROJECT_INHERIT;
-        let clear = Effect::Flags(1, 0);
-        assert!(Effect::Mode(0).requires(&clear));
-        let project = Effect::Project(1, 2);
-        assert!(Effect::Flags(0, PROJECT_INHERIT).requires(&project));
-        assert!(!Effect::Flags(0, 1).requires(&project));
+        let clear = Change::Flags(1, 0);
+        assert!(Change::Mode(0).requires(&clear));
+        let project = Change::Project(1, 2);
+        assert!(Change::Flags(0, PROJECT_INHERIT).requires(&project));
+        assert!(!Change::Flags(0, 1).requires(&project));
         let problems = run(
-            vec![Effect::Owner(2), Effect::Capabilities(Some(vec![]))],
+            vec![Change::Owner(2), Change::Capabilities(Some(vec![]))],
             |op| match op {
-                Effect::Owner(_) => Err("denied".into()),
+                Change::Owner(_) => Err("denied".into()),
                 _ => panic!("capabilities need the recorded owner"),
             },
             |_| {
-                Ok(Access {
-                    effects: vec![],
+                Ok(AccessPlan {
+                    changes: vec![],
                     withheld: vec![],
                 })
             },

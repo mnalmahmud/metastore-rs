@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 //! Store pending names for a whole traversal in one reusable buffer.
 //! A directory iterator and its entries are released before descending.
-use crate::{Result, binding::Evidence, native::Object, signals::Interrupts};
+use crate::{Result, file_id::FileId, native::Object, signals::Interrupts};
 use std::{
     collections::HashSet,
     ffi::OsString,
@@ -13,22 +13,22 @@ use std::{
 #[derive(Default)]
 pub struct Traversal {
     // Only restore may briefly open a directory its owner cannot read.
-    temporary: bool,
+    lend_access: bool,
     names: Vec<u8>,
     ancestors: HashSet<(u64, u64)>,
 }
 
 struct Frame<T> {
     children: Range<usize>,
-    id: Evidence,
+    id: FileId,
     state: T,
     empty: bool,
 }
 
 impl Traversal {
-    pub fn new(temporary: bool) -> Self {
+    pub fn new(lend_access: bool) -> Self {
         Self {
-            temporary,
+            lend_access,
             ..Self::default()
         }
     }
@@ -38,9 +38,9 @@ impl Traversal {
         mut self,
         root: &Path,
         dirs_only: bool,
-        mut inaccessible: impl FnMut(&Path, Evidence) -> Result<()>,
+        mut inaccessible: impl FnMut(&Path, FileId) -> Result<()>,
         mut enter: impl FnMut(&mut PathBuf) -> Result<Option<(Object, T)>>,
-        mut finish: impl FnMut(&Path, Evidence, T, bool, Option<&mut T>) -> Result<()>,
+        mut finish: impl FnMut(&Path, FileId, T, bool, Option<&mut T>) -> Result<()>,
     ) -> Result<()> {
         let mut stack: Vec<Frame<T>> = Vec::new();
         let mut path = root.to_owned();
@@ -48,15 +48,15 @@ impl Traversal {
             Interrupts::check()?;
             let depth = stack.len();
             if let Some((mut obj, state)) = enter(&mut path)? {
-                let id = obj.evidence;
+                let id = obj.file_id;
                 if obj.meta.is_dir() {
                     if !self.ancestors.insert(id.node) {
                         return Err("directory cycle".into());
                     }
                     let start = stack.last().map_or_default(|f| f.children.end);
-                    if self.temporary {
+                    if self.lend_access {
                         // What stays closed is reported below.
-                        let _ = obj.prepare();
+                        let _ = obj.ensure_readable();
                     }
                     // Windows can also refuse only when it comes to the list.
                     let listed = obj

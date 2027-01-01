@@ -65,7 +65,7 @@ impl Repo {
 }
 
 #[test]
-fn checkout_applies_only_for_a_branch_change() {
+fn checkout_restores_only_for_a_branch_change() {
     let r = Repo::new();
     r.hook(0, "post-checkout", &["old", "new", "0"]);
     assert!(r.calls().is_empty());
@@ -73,14 +73,14 @@ fn checkout_applies_only_for_a_branch_change() {
     assert_eq!(r.calls(), ["restore"]);
 }
 #[test]
-fn hook_reports_a_failed_apply() {
+fn hook_reports_a_failed_restore() {
     let mut r = Repo::new();
     r.env.push(("RESTORE_STATUS", "1".into()));
     r.hook(1, "post-merge", &[]);
     assert_eq!(r.calls(), ["restore"]);
 }
 #[test]
-fn rebase_applies_once_at_the_end() {
+fn rebase_restores_once_at_the_end() {
     let r = Repo::new();
     fs::create_dir(r.tree.path(".git/rebase-merge")).unwrap();
     r.hook(0, "post-checkout", &["old", "new", "1"]);
@@ -100,7 +100,7 @@ fn aborted_rebase_leaves_no_suppression() {
     assert_eq!(r.calls(), ["restore"]);
 }
 #[test]
-fn git_itself_triggers_one_apply_per_rebase() {
+fn git_itself_triggers_one_restore_per_rebase() {
     let r = Repo::new();
     let commit = |name: &str| {
         r.tree.file(name, 0o644);
@@ -121,7 +121,7 @@ fn git_itself_triggers_one_apply_per_rebase() {
     assert_eq!(r.calls(), ["restore"]);
 }
 #[test]
-fn missing_or_conflicted_snapshot_is_not_applied() {
+fn missing_or_conflicted_snapshot_is_not_restored() {
     let r = Repo::new();
     fs::remove_file(r.tree.path(".metadata")).unwrap();
     r.hook(0, "post-merge", &[]);
@@ -187,7 +187,7 @@ fn real() -> Repo {
     r
 }
 #[test]
-fn a_commit_never_undoes_metadata_that_was_not_applied() {
+fn a_commit_never_undoes_metadata_that_was_not_restored() {
     let commit = ["commit", "--allow-empty", "-qm", "next"];
     for (get, keep) in [
         (&["cherry-pick", "private"][..], false),
@@ -248,7 +248,7 @@ fn real_program_keeps_metadata_per_branch() {
         assert_eq!(r.git(&["diff-files"]), "");
         r.tree.run(0, &["diff"]);
     }
-    // The user's own change since the hook applied is no reason to stop.
+    // The user's own change since the hook ran is no reason to stop.
     r.tree.chmod("item", 0o640);
     r.git(&["commit", "--allow-empty", "-qm", "own change"]);
     assert_eq!(r.tree.entry("item")["perms"], "rw-r-----");

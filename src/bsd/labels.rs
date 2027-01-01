@@ -1,8 +1,7 @@
 //! Use file descriptors and one MAC element per call. Never modify the
 //! filesystem's backing extattrs directly.
 use crate::{
-    Result, entry::Entry, fields::Fields, inspection::Notice, report::Unsupported,
-    security::Label as Policy,
+    Result, entry::Entry, fields::Fields, inspection::Notice, report::Unsupported, security::Label,
 };
 use std::{
     ffi::{CStr, CString, c_char, c_void},
@@ -13,11 +12,11 @@ use std::{
 };
 
 /// The name of a label for the system.
-fn short(policy: Policy) -> &'static str {
-    let key = policy.key();
+fn short(label: Label) -> &'static str {
+    let key = label.key();
     key.strip_prefix("mac.").unwrap_or(key)
 }
-const POLICIES: [Policy; 3] = [Policy::Biba, Policy::Mls, Policy::Lomac];
+const LABELS: [Label; 3] = [Label::Biba, Label::Mls, Label::Lomac];
 type Raw = *mut c_void;
 unsafe extern "C" {
     fn mac_is_present(name: *const c_char) -> i32;
@@ -28,8 +27,8 @@ unsafe extern "C" {
     fn mac_set_fd(fd: i32, label: Raw) -> i32;
     fn mac_free(label: Raw) -> i32;
 }
-struct Label(Raw);
-impl Drop for Label {
+struct RawLabel(Raw);
+impl Drop for RawLabel {
     fn drop(&mut self) {
         // SAFETY: each successful constructor transfers one owned mac_t.
         unsafe {
@@ -43,8 +42,8 @@ fn check(rc: i32) -> io::Result<()> {
 fn multilabel(file: &File) -> Result<bool> {
     Ok(rustix::fs::fstatfs(file)?.f_flags & 0x04000000 != 0) // MNT_MULTILABEL
 }
-fn read(file: &File, policy: Policy) -> Result<Option<Vec<u8>>> {
-    let key = short(policy);
+fn read(file: &File, label: Label) -> Result<Option<Vec<u8>>> {
+    let key = short(label);
     let name = CString::new(key)?;
     let mut raw = ptr::null_mut();
     let mut output = ptr::null_mut();
@@ -57,7 +56,7 @@ fn read(file: &File, policy: Policy) -> Result<Option<Vec<u8>>> {
             _ => return Err(io::Error::last_os_error().into()),
         }
         check(mac_prepare(&mut raw, name.as_ptr()))?;
-        let label = Label(raw);
+        let label = RawLabel(raw);
         check(mac_get_fd(file.as_raw_fd(), label.0))?;
         check(mac_to_text(label.0, &mut output))?;
         let bytes = CStr::from_ptr(output).to_bytes().to_vec();
@@ -79,32 +78,30 @@ pub fn capture(
     if !multilabel(file)? {
         return Ok(());
     }
-    for policy in POLICIES.into_iter().filter(|p| fields.contains(p.field())) {
-        match read(file, policy) {
+    for label in LABELS.into_iter().filter(|p| fields.contains(p.field())) {
+        match read(file, label) {
             Ok(value) => {
-                let value = value.map(|value| (policy, Some(value.into())));
+                let value = value.map(|value| (label, Some(value.into())));
                 e.security.labels.extend(value);
             }
             Err(err) if crate::report::denied(err.as_ref()) => {
-                notices.push(Notice::Unreadable(policy.key()));
-                e.unknown.set(policy.field(), true);
+                notices.push(Notice::Unreadable(label.key()));
+                e.unknown.set(label.field(), true);
             }
             Err(err) => return Err(err),
         }
     }
     Ok(())
 }
-fn element(key: Policy, value: &[u8]) -> Result<CString> {
-    if !POLICIES.contains(&key)
-        || value.is_empty()
-        || value.iter().any(|c| matches!(c, b',' | b'/'))
+fn element(key: Label, value: &[u8]) -> Result<CString> {
+    if !LABELS.contains(&key) || value.is_empty() || value.iter().any(|c| matches!(c, b',' | b'/'))
     {
         return Err("invalid FreeBSD MAC element".into());
     }
     Ok(CString::new([short(key).as_bytes(), b"/", value].concat())?)
 }
 /// The label now, if this file can have one.
-pub fn live(file: &File, key: Policy) -> Result<Option<Vec<u8>>> {
+pub fn live(file: &File, key: Label) -> Result<Option<Vec<u8>>> {
     if !multilabel(file)? {
         return Err(Unsupported(format!("{} without a multilabel mount", key.key())).into());
     }
@@ -112,7 +109,7 @@ pub fn live(file: &File, key: Policy) -> Result<Option<Vec<u8>>> {
     let value = read(file, key)?.ok_or_else(|| Unsupported(key.key().into()))?;
     Ok(Some(value))
 }
-pub fn apply(file: &File, key: Policy, before: Option<&[u8]>, after: &[u8]) -> Result<()> {
+pub fn apply(file: &File, key: Label, before: Option<&[u8]>, after: &[u8]) -> Result<()> {
     if !multilabel(file)? || read(file, key)?.as_deref() != before {
         return Err("MAC label changed".into());
     }
@@ -121,7 +118,7 @@ pub fn apply(file: &File, key: Policy, before: Option<&[u8]>, after: &[u8]) -> R
     // SAFETY: the input outlives parsing and the label outlives mac_set_fd.
     unsafe {
         check(mac_from_text(&mut raw, input.as_ptr()))?;
-        let label = Label(raw);
+        let label = RawLabel(raw);
         check(mac_set_fd(file.as_raw_fd(), label.0))?;
     }
     if read(file, key)?.as_deref() != Some(after) {
@@ -130,9 +127,9 @@ pub fn apply(file: &File, key: Policy, before: Option<&[u8]>, after: &[u8]) -> R
     Ok(())
 }
 #[test]
-fn single_policy_only() {
-    assert!(element(Policy::Biba, b"high").is_ok());
+fn single_label_only() {
+    assert!(element(Label::Biba, b"high").is_ok());
     for bad in [b"low,mls/high".as_slice(), b"low\0", b"", b"mls/high"] {
-        assert!(element(Policy::Biba, bad).is_err());
+        assert!(element(Label::Biba, bad).is_err());
     }
 }

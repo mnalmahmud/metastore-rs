@@ -8,8 +8,8 @@ use crate::{
     entry::{Entry, Flags, Kind},
     fields::Fields,
     identity::Identity,
-    perms::Perms,
-    policy::Permissions,
+    permissions::Permissions,
+    perms_json::PermsJson,
     relpath::RelPath,
     security::{Capabilities, Label},
     time::Time,
@@ -29,20 +29,20 @@ pub struct Line {
         deserialize_with = "present",
         skip_serializing_if = "Option::is_none"
     )]
-    perms: Option<Perms>,
+    perms: Option<PermsJson>,
     /// What new files in a folder get.
     #[serde(
         default,
         deserialize_with = "present",
         skip_serializing_if = "Option::is_none"
     )]
-    default: Option<Perms>,
+    default: Option<PermsJson>,
     #[serde(
         default,
         deserialize_with = "present",
         skip_serializing_if = "Option::is_none"
     )]
-    windows_perms: Option<Perms>,
+    windows_perms: Option<PermsJson>,
     #[serde(
         default,
         deserialize_with = "present",
@@ -112,9 +112,9 @@ impl Line {
         let windows = e.windows.filter(|_| !bare);
         let default = e.permissions.as_ref().and_then(|v| v.default.as_deref());
         Self {
-            default: default.map(Perms::default),
-            perms: e.permissions.as_ref().map(Perms::unix),
-            windows_perms: windows.as_ref().map(Perms::windows),
+            default: default.map(PermsJson::default),
+            perms: e.permissions.as_ref().map(PermsJson::unix),
+            windows_perms: windows.as_ref().map(PermsJson::windows),
             path: e.path,
             kind: e.kind,
             owner: e.owner,
@@ -138,7 +138,10 @@ impl Line {
         };
         let mut e = Entry {
             permissions,
-            windows: self.windows_perms.map(Perms::read_windows).transpose()?,
+            windows: self
+                .windows_perms
+                .map(PermsJson::read_windows)
+                .transpose()?,
             windows_owner: self.windows_owner,
             owner: self.owner,
             group: self.group,

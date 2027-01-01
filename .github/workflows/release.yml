@@ -164,11 +164,15 @@ jobs:
       - *upload
 
   bsd:
-    name: bsd (${{ matrix.bsd }})
+    name: bsd (${{ matrix.name }})
     needs: prepare
     strategy:
       matrix:
         include: # the versions are those in ci.yml
+          - bsd: freebsd
+            name: freebsd14-x86_64
+            version: '14.5'
+            install: pkg install -y rust
           - bsd: freebsd
             name: freebsd15-x86_64
             version: '15.2'

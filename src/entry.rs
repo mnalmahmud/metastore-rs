@@ -6,7 +6,7 @@ use crate::{
     attributes::Attributes,
     fields::Fields,
     identity::{Identity, Role},
-    policy::Permissions,
+    permissions::Permissions,
     relpath::RelPath,
     security::Security,
     time::Time,
@@ -14,24 +14,33 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// What a path is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(remote = "Self", rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum Kind {
+    /// An ordinary file.
     File,
+    /// A folder.
     Dir,
+    /// A symbolic link.
     #[serde(rename = "link")]
     Symlink,
+    /// A named pipe.
     #[serde(rename = "pipe")]
     Fifo,
+    /// A socket.
     Socket,
+    /// A block device.
     Block,
+    /// A character device.
     Char,
 }
 crate::wire::strict!(Kind, write);
 /// The part of a Unix mode that holds the file type.
 pub const FORMAT: u32 = 0o170000;
 impl Kind {
-    pub fn from_mode(mode: u32) -> Result<Self> {
+    pub(crate) fn from_mode(mode: u32) -> Result<Self> {
         Ok(match mode & FORMAT {
             0o100000 => Self::File,
             0o040000 => Self::Dir,
@@ -43,7 +52,7 @@ impl Kind {
             _ => return Err("unknown file type".into()),
         })
     }
-    pub fn words(self) -> &'static str {
+    pub(crate) fn words(self) -> &'static str {
         match self {
             Self::File => "a file",
             Self::Dir => "a folder",
@@ -55,17 +64,17 @@ impl Kind {
         }
     }
     /// Files and directories hold metadata beyond a mode and an owner.
-    pub fn regular(self) -> bool {
+    pub(crate) fn regular(self) -> bool {
         matches!(self, Self::File | Self::Dir)
     }
     /// Whether this system can reach the access list and attributes of such an
     /// object. Only Linux can without opening a pipe or a device.
-    pub fn detailed(self) -> bool {
+    pub(crate) fn detailed(self) -> bool {
         self.regular() || cfg!(target_os = "linux") && self != Self::Symlink
     }
     /// Whether it can have a POSIX access list here.
-    pub fn lists(self) -> bool {
-        self.detailed() && !crate::translation::MODE_ONLY
+    pub(crate) fn lists(self) -> bool {
+        self.detailed() && !crate::simplify::MODE_ONLY
     }
 }
 /// Every observed flag, including the clear ones.

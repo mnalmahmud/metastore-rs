@@ -4,12 +4,12 @@
 use crate::{
     Result,
     accounts::SystemAccounts,
-    effect::Effect,
+    change::Change,
     entry::Kind,
     identity::Identity,
     native::{Object, attribute, put_attribute},
-    ordered::{Action, Change, Dialect, Entry, convert, replace},
-    policy::{Controls, Permissions, Rule, Rules, Special, Subject},
+    ordered::{Action, Dialect, Entry, ListChange, convert, replace},
+    permissions::{Controls, Permissions, Rule, Rules, Special, Subject},
 };
 use rustix::fs;
 use std::fs::File;
@@ -218,7 +218,7 @@ fn families(views: &[(&str, View)]) -> (bool, bool) {
     )
 }
 /// The list of a snapshot file, if it names anyone beyond the mode's classes.
-pub fn snapshot(f: &File) -> Result<Option<Acl>> {
+pub fn current_acl(f: &File) -> Result<Option<Acl>> {
     if fs::fstatfs(f)?.f_type as u32 != linux_raw_sys::general::NFS_SUPER_MAGIC {
         return Ok(None);
     }
@@ -233,7 +233,7 @@ fn ordinary(row: &Row) -> bool {
     matches!(&*row.principal.0, b"OWNER@" | b"GROUP@" | b"EVERYONE@")
 }
 pub fn clear(f: &File) -> Result<()> {
-    if let Some(mut acl) = snapshot(f)? {
+    if let Some(mut acl) = current_acl(f)? {
         acl.1.rows.retain(ordinary);
         acl.write(f, false)?;
     }
@@ -288,13 +288,13 @@ impl Acl {
     }
 }
 /// Refuse a list that cannot be written before anything is changed.
-fn change(key: &'static str, before: &View, after: &View, dir: bool) -> Result<Option<Effect>> {
+fn change(key: &'static str, before: &View, after: &View, dir: bool) -> Result<Option<Change>> {
     if before == after {
         return Ok(None);
     }
     after.bytes(key, dir)?;
     let (before, after) = (Acl(key, before.clone()), Acl(key, after.clone()));
-    Ok(Change::new(before, after, dir).map(Effect::Rules))
+    Ok(ListChange::new(before, after, dir).map(Change::Rules))
 }
 pub fn set_special(f: &File, bits: u32) -> Result<()> {
     use std::os::unix::fs::MetadataExt;
@@ -314,7 +314,7 @@ pub fn set_special(f: &File, bits: u32) -> Result<()> {
         if let Err(err) = Acl(acl[i].0, acl[i].1.clone()).write(f, dir) {
             // Its owner has to be able to repair it.
             let owner = set(current & 0o700);
-            return crate::execution::finish(Err(err), owner);
+            return crate::execution::combine_errors(Err(err), owner);
         }
     } else {
         set(current & 0o777 | bits)?;
@@ -324,7 +324,7 @@ pub fn set_special(f: &File, bits: u32) -> Result<()> {
     }
     Ok(())
 }
-pub fn plan(obj: &Object, v: &Permissions, _: &SystemAccounts, live: u32) -> Result<Vec<Effect>> {
+pub fn plan(obj: &Object, v: &Permissions, _: &SystemAccounts, live: u32) -> Result<Vec<Change>> {
     let (f, dir) = (obj.view()?, obj.meta.is_dir());
     let original = views(f, dir)?;
     let mut desired = original.clone();
@@ -367,9 +367,9 @@ pub fn plan(obj: &Object, v: &Permissions, _: &SystemAccounts, live: u32) -> Res
     let mut ops = vec![];
     let wanted = v.managed_mode(live);
     if mode_only && wanted != live & 0o7777 {
-        ops.push(Effect::Mode(wanted));
+        ops.push(Change::Mode(wanted));
     } else if wanted != live & 0o7777 {
-        ops.push(Effect::Special(wanted & 0o7000));
+        ops.push(Change::Special(wanted & 0o7000));
     }
     if let Some(i) = original.iter().position(|(k, _)| *k == COMBINED)
         && original[i] != desired[i]
@@ -402,7 +402,7 @@ pub fn plan(obj: &Object, v: &Permissions, _: &SystemAccounts, live: u32) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::perms::sample::rule;
+    use crate::perms_json::sample::rule;
     use serde_json::json;
     #[test]
     fn independent_access_and_audit_interfaces() {

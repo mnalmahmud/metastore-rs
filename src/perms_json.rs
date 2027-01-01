@@ -5,7 +5,7 @@
 use crate::{
     Result,
     identity::{Identity, Uuid},
-    policy::{
+    permissions::{
         Action, Classes, Controls, Events, Grant, Inherit, Operations, Permissions, Rule, Rules,
         Special, Subject,
     },
@@ -317,8 +317,8 @@ impl<'de> Deserialize<'de> for Item {
     }
 }
 /// `perms`, `default` or `windows_perms` of one line.
-pub struct Perms(Vec<Item>);
-impl Serialize for Perms {
+pub struct PermsJson(Vec<Item>);
+impl Serialize for PermsJson {
     fn serialize<S: Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
         match &self.0[..] {
             [Item::Word(word)] if last(word) => word.serialize(s),
@@ -330,29 +330,29 @@ impl Serialize for Perms {
 fn last(word: &str) -> bool {
     word == INHERIT || mode(word).is_some()
 }
-impl<'de> Deserialize<'de> for Perms {
+impl<'de> Deserialize<'de> for PermsJson {
     fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
         struct Form;
         impl<'de> Visitor<'de> for Form {
-            type Value = Perms;
+            type Value = PermsJson;
             fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
                 f.write_str("\"rw-r--r--\" or a list that ends with it")
             }
-            fn visit_str<E: Error>(self, text: &str) -> std::result::Result<Perms, E> {
+            fn visit_str<E: Error>(self, text: &str) -> std::result::Result<PermsJson, E> {
                 if !last(text) {
                     return Err(E::custom(format_args!("write {text:?} like rw-r--r--")));
                 }
-                Ok(Perms(vec![Item::Word(text.into())]))
+                Ok(PermsJson(vec![Item::Word(text.into())]))
             }
             fn visit_seq<A: SeqAccess<'de>>(
                 self,
                 mut seq: A,
-            ) -> std::result::Result<Perms, A::Error> {
+            ) -> std::result::Result<PermsJson, A::Error> {
                 let mut items = vec![];
                 while let Some(item) = seq.next_element()? {
                     items.push(item);
                 }
-                Ok(Perms(items))
+                Ok(PermsJson(items))
             }
         }
         d.deserialize_any(Form)
@@ -364,7 +364,7 @@ struct Family {
     rules: Rules,
     present: bool,
 }
-impl Perms {
+impl PermsJson {
     /// What the system for Unix has, without what new files get.
     pub fn unix(v: &Permissions) -> Self {
         let mut items = vec![];
@@ -584,15 +584,15 @@ pub mod sample {
     use super::*;
     use serde_json::{Value, json};
     pub fn unix(perms: Value) -> Permissions {
-        let perms: Perms = serde_json::from_value(perms).unwrap();
+        let perms: PermsJson = serde_json::from_value(perms).unwrap();
         perms.read_unix(None).unwrap()
     }
     pub fn folder(perms: Value, default: Value) -> Permissions {
-        let read = |v| serde_json::from_value::<Perms>(v).unwrap();
+        let read = |v| serde_json::from_value::<PermsJson>(v).unwrap();
         read(perms).read_unix(Some(read(default))).unwrap()
     }
     pub fn windows(perms: Value) -> Permissions {
-        let perms: Perms = serde_json::from_value(perms).unwrap();
+        let perms: PermsJson = serde_json::from_value(perms).unwrap();
         perms.read_windows().unwrap()
     }
     pub fn rule(row: Value) -> Rule {
@@ -636,10 +636,12 @@ mod tests {
             (json!({"who":"everyone","log":["read"]}), false),
             (json!({"who":"everyone","allow":["read"],"on":[]}), false),
         ] {
-            let list = Perms::deserialize(json!([row])).unwrap().read_unix(None);
+            let list = PermsJson::deserialize(json!([row]))
+                .unwrap()
+                .read_unix(None);
             assert_eq!(list.is_ok(), valid, "{row}");
             if let Ok(list) = list {
-                assert_eq!(json!(Perms::unix(&list)), json!([row]));
+                assert_eq!(json!(PermsJson::unix(&list)), json!([row]));
             }
         }
     }
@@ -652,7 +654,7 @@ mod tests {
             json!({"user":id,"log":["read"],"on":["failure"]}),
         ] {
             let list = json!([row, "rwxr-x---"]);
-            let perms = |v: &serde_json::Value| Perms::deserialize(v).unwrap();
+            let perms = |v: &serde_json::Value| PermsJson::deserialize(v).unwrap();
             assert!(perms(&list).read_unix(None).is_err(), "{row}");
             assert!(
                 perms(&json!("rwxr-x---"))
@@ -678,8 +680,8 @@ mod tests {
                 {"who":"INTERACTIVE@","alarm":["read"],"on":["failure"]}]),
             json!(["closed",{"who":"12345678-1234-4123-8123-123456789abc","deny":["delete"]},"rwxr-x---"]),
         ] {
-            let perms: Perms = serde_json::from_value(unix.clone())?;
-            assert_eq!(json!(Perms::unix(&perms.read_unix(None)?)), unix);
+            let perms: PermsJson = serde_json::from_value(unix.clone())?;
+            assert_eq!(json!(PermsJson::unix(&perms.read_unix(None)?)), unix);
         }
         for windows in [
             json!("inherit"),
@@ -687,20 +689,20 @@ mod tests {
             json!([{"user":["CORP\\bob","S-1-5-21-1-2-3-1002"],"deny":["write"]},"inherit"]),
             json!(["log_closed",{"who":"everyone","allow":["read"]},{"who":"everyone","log":["read"],"on":["failure"]}]),
         ] {
-            let perms: Perms = serde_json::from_value(windows.clone())?;
-            assert_eq!(json!(Perms::windows(&perms.read_windows()?)), windows);
+            let perms: PermsJson = serde_json::from_value(windows.clone())?;
+            assert_eq!(json!(PermsJson::windows(&perms.read_windows()?)), windows);
         }
         // People may write more than needed and in another order.
         let long =
             json!([{"group":7,"allow":"r-x"},{"limit":"rwx"},{"user":1,"allow":"rwx"},"rwxr-x---"]);
         let short = json!([{"user":1,"allow":"rwx"},{"group":7,"allow":"r-x"},"rwxr-x---"]);
-        assert_eq!(json!(Perms::unix(&sample::unix(long))), short);
+        assert_eq!(json!(PermsJson::unix(&sample::unix(long))), short);
         Ok(())
     }
     #[test]
     fn mistakes_are_explained() {
         let read = |v: &serde_json::Value| -> Result<Permissions> {
-            serde_json::from_value::<Perms>(v.clone())?.read_unix(None)
+            serde_json::from_value::<PermsJson>(v.clone())?.read_unix(None)
         };
         for (wrong, message) in [
             (json!("0644"), "write \"0644\" like rw-r--r--"),
@@ -774,7 +776,7 @@ mod tests {
             json!(["setuid"]),
             json!([{"limit":"r--"}]),
         ] {
-            let perms: Perms = serde_json::from_value(wrong.clone()).unwrap();
+            let perms: PermsJson = serde_json::from_value(wrong.clone()).unwrap();
             assert!(perms.read_windows().is_err(), "{wrong}");
         }
     }

@@ -136,7 +136,7 @@ fn interrupted_waiter_leaves_snapshot_intact() {
 }
 
 #[test]
-fn directory_projection_prepares_defaults_before_child_creation() {
+fn simplified_directory_rules_prepare_defaults_before_child_creation() {
     use std::os::unix::fs::OpenOptionsExt;
     let t = Tree::new();
     let root = t.0.path();
@@ -699,7 +699,7 @@ fn unknown_and_unmanaged_attributes_are_left_alone() {
 }
 
 #[test]
-fn unobservable_capabilities_are_unknown_and_stay_on_apply() {
+fn unobservable_capabilities_are_unknown_and_stay_on_restore() {
     let t = Tree::new();
     // A nested namespace can hide what a capability is bound to.
     let nested = |script: &str| {

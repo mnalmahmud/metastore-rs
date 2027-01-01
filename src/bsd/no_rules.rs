@@ -1,6 +1,6 @@
 //! These systems have no access lists.
 use crate::{
-    Result, accounts::SystemAccounts, effect::Effect, native::Object, policy::Permissions,
+    Result, accounts::SystemAccounts, change::Change, native::Object, permissions::Permissions,
 };
 use std::fs::File;
 #[derive(PartialEq, Eq)]
@@ -13,7 +13,7 @@ impl Acl {
         match *self {}
     }
 }
-pub fn snapshot(_: &File) -> Result<Option<Acl>> {
+pub fn current_acl(_: &File) -> Result<Option<Acl>> {
     Ok(None)
 }
 pub fn clear(_: &File) -> Result<()> {
@@ -25,6 +25,6 @@ pub fn direct(_: &Permissions, _: &Object) -> Result<(bool, bool)> {
 pub fn capture(_: &Object, _: &SystemAccounts) -> Result<Option<Permissions>> {
     Ok(None)
 }
-pub fn plan(_: &Object, _: &Permissions, _: &SystemAccounts, _: u32) -> Result<Vec<Effect>> {
+pub fn plan(_: &Object, _: &Permissions, _: &SystemAccounts, _: u32) -> Result<Vec<Change>> {
     Err("this system has no access lists".into())
 }

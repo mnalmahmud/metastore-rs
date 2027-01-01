@@ -8,11 +8,11 @@ use crate::{
     Result,
     accounts::SystemAccounts,
     bytes::RawBytes,
-    effect::Effect,
+    change::Change,
     identity::{Identity, Sid},
-    native::{ACCESS_SYSTEM_SECURITY, Object, again, list},
-    ordered::{Action, Change, Dialect, Entry, convert},
-    policy::{Controls, Permissions, Rule, Rules, Special, Subject},
+    native::{ACCESS_SYSTEM_SECURITY, Object, list, reopen_with},
+    ordered::{Action, Dialect, Entry, ListChange, convert},
+    permissions::{Controls, Permissions, Rule, Rules, Special, Subject},
 };
 use std::{fs::File, io, os::windows::io::AsRawHandle, ptr::null_mut, sync::OnceLock};
 use windows_sys::Win32::Foundation::ERROR_PRIVILEGE_NOT_HELD;
@@ -78,7 +78,7 @@ impl Acl {
         let asked = audit
             .then(|| Privileges::enable(&[SECURITY, BACKUP]))
             .transpose()?;
-        let again = audit.then(|| again(f, READ_CONTROL | ACCESS_SYSTEM_SECURITY));
+        let again = audit.then(|| reopen_with(f, READ_CONTROL | ACCESS_SYSTEM_SECURITY));
         let again = again.transpose()?;
         let mut unused = null_mut();
         let (information, dacl, sacl) = match audit {
@@ -206,7 +206,7 @@ impl Acl {
         };
         let asked = self.audit.then(|| Privileges::enable(&[SECURITY, BACKUP]));
         let asked = asked.transpose()?;
-        let f = again(f, READ_CONTROL | access)?;
+        let f = reopen_with(f, READ_CONTROL | access)?;
         // SAFETY: the list is null or valid. This call adds what the folder above
         // passes on. For access rules it also renews what the files below take
         // from this one. Without that they would keep the access that the folder
@@ -244,7 +244,7 @@ impl Acl {
 fn renew_below(dir: &File) -> Result<bool> {
     let open = |f: &File| -> io::Result<File> {
         let _asked = Privileges::enable(&[BACKUP])?;
-        again(f, FILE_LIST_DIRECTORY)
+        reopen_with(f, FILE_LIST_DIRECTORY)
     };
     let inspect = |folder: &File, name: &[u8]| -> io::Result<Object> {
         let _asked = Privileges::enable(&[BACKUP])?;
@@ -300,7 +300,7 @@ pub(super) fn private_descriptor() -> io::Result<Local<core::ffi::c_void>> {
 }
 /// The rules of the snapshot, or none if it is private. That is what mode 600
 /// says, the only one that `native` knows for a file.
-pub fn snapshot(f: &File) -> Result<Option<Acl>> {
+pub fn current_acl(f: &File) -> Result<Option<Acl>> {
     let acl = Acl::read(f, false)?;
     Ok((acl != Acl::private()?).then_some(acl))
 }
@@ -346,11 +346,11 @@ fn observe_audit(obj: &Object) -> Result<Option<Acl>> {
 }
 /// Whether two policies set the same rules, whatever the accounts are called.
 pub fn equal(a: &Permissions, b: &Permissions, dir: bool, names: &SystemAccounts) -> Result<bool> {
-    let access = |v: &Permissions| Acl::compile(accesses(v)?, false, dir, names);
+    let access = |v: &Permissions| Acl::compile(accesses(v)?, dir, false, names);
     let none = Rules::default();
     let audit = |v: &Permissions| {
         let rules = v.audit.as_ref().unwrap_or(&none);
-        Acl::compile(rules, true, dir, names)
+        Acl::compile(rules, dir, true, names)
     };
     Ok(access(a)? == access(b)? && audit(a)? == audit(b)?)
 }
@@ -358,19 +358,19 @@ fn accesses(v: &Permissions) -> Result<&Rules> {
     let rules = v.access.as_ref();
     Ok(rules.ok_or("these are not rules of Windows")?)
 }
-pub fn plan(obj: &Object, v: &Permissions, a: &SystemAccounts, _: u32) -> Result<Vec<Effect>> {
+pub fn plan(obj: &Object, v: &Permissions, a: &SystemAccounts, _: u32) -> Result<Vec<Change>> {
     let dir = obj.meta.is_dir();
     let before = Acl::observe(obj.view()?, dir, false)?;
-    let after = Acl::compile(accesses(v)?, false, dir, a)?;
-    let change = Change::new(before, after, dir);
-    Ok(change.map(Effect::Rules).into_iter().collect())
+    let after = Acl::compile(accesses(v)?, dir, false, a)?;
+    let change = ListChange::new(before, after, dir);
+    Ok(change.map(Change::Rules).into_iter().collect())
 }
 /// Apart from the access rules, as only administrators can do this.
-pub fn plan_audit(obj: &Object, rules: &Rules, a: &SystemAccounts) -> Result<Option<Effect>> {
+pub fn plan_audit(obj: &Object, rules: &Rules, a: &SystemAccounts) -> Result<Option<Change>> {
     let dir = obj.meta.is_dir();
     let before = observe_audit(obj)?.ok_or("only administrators can see them")?;
-    let change = Change::new(before, Acl::compile(rules, true, dir, a)?, dir);
-    Ok(change.map(Effect::Audit))
+    let change = ListChange::new(before, Acl::compile(rules, dir, true, a)?, dir);
+    Ok(change.map(Change::Audit))
 }
 type Row = Entry<Sid>;
 const INHERIT_ONLY: u32 = 8;
@@ -481,8 +481,8 @@ impl Acl {
     }
     pub(super) fn compile(
         rules: &Rules,
-        audit: bool,
         dir: bool,
+        audit: bool,
         a: &SystemAccounts,
     ) -> Result<Self> {
         let rows = Dialect::Nfs4.compile_rows(dir, &rules.rows, |row| account(&row.subject, a))?;
@@ -574,9 +574,9 @@ pub fn owner(f: &File) -> Result<Sid> {
         Sid::new(text(owner)?)
     }
 }
-pub fn plan_owner(obj: &Object, id: &Identity, a: &SystemAccounts) -> Result<Vec<Effect>> {
+pub fn plan_owner(obj: &Object, id: &Identity, a: &SystemAccounts) -> Result<Vec<Change>> {
     let (before, after) = (owner(obj.view()?)?, resolve(id, a)?);
-    let change = (before != after).then_some(Effect::WindowsOwner(before, after));
+    let change = (before != after).then_some(Change::WindowsOwner(before, after));
     Ok(change.into_iter().collect())
 }
 pub fn set_owner(f: &File, before: &Sid, after: &Sid) -> Result<()> {
@@ -595,7 +595,7 @@ pub fn set_owner(f: &File, before: &Sid, after: &Sid) -> Result<()> {
     if !marked {
         rules.store(f)?;
     }
-    let writer = again(f, WRITE_OWNER)?;
+    let writer = reopen_with(f, WRITE_OWNER)?;
     // SAFETY: the account is a whole one, aligned and alive.
     status(unsafe {
         SetSecurityInfo(
@@ -677,8 +677,9 @@ fn a_rule_with_a_condition_does_not_stop_save() -> Result<()> {
     assert!(!rows[3].contains("perms"), "{text}");
     let said = notes.lock().unwrap().join("\n");
     assert!(said.contains("a: access list: not saved"), "{said}");
-    m.diff(&[], Default::default(), |d| panic!("{d:?}"))?;
-    m.restore(&[], Default::default())?;
+    m.read()?
+        .diff(&[], &Default::default(), |d| panic!("{d:?}"))?;
+    m.read()?.restore(&[], &Default::default())?;
     let after: Result<Acl> = read();
     assert_eq!(after?, before);
     Ok(())

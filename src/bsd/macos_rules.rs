@@ -4,11 +4,11 @@ use super::sys::{Owned, Ptr, checked};
 use crate::{
     Result,
     accounts::SystemAccounts,
-    effect::Effect,
+    change::Change,
     identity::Uuid,
     native::Object,
-    ordered::{Action, Change, Dialect, Entry},
-    policy::{Controls, Permissions, Rule, Rules, Subject},
+    ordered::{Action, Dialect, Entry, ListChange},
+    permissions::{Controls, Permissions, Rule, Rules, Subject},
 };
 use std::{
     ffi::{CStr, c_void},
@@ -60,7 +60,7 @@ pub fn capture(obj: &Object, _: &SystemAccounts) -> Result<Option<Permissions>> 
         ..Permissions::from_mode(obj.meta.mode)
     }))
 }
-pub fn snapshot(f: &File) -> Result<Option<Acl>> {
+pub fn current_acl(f: &File) -> Result<Option<Acl>> {
     let acl = Acl::observe(f, false)?;
     Ok((acl != Acl::default()).then_some(acl))
 }
@@ -198,7 +198,7 @@ impl Acl {
         Ok(())
     }
 }
-pub fn plan(obj: &Object, v: &Permissions, _: &SystemAccounts, live: u32) -> Result<Vec<Effect>> {
+pub fn plan(obj: &Object, v: &Permissions, _: &SystemAccounts, live: u32) -> Result<Vec<Change>> {
     if v.mask().is_some() || v.default.is_some() || v.audit.is_some() {
         return Err("unrepresentable Darwin ACL composition".into());
     }
@@ -206,7 +206,7 @@ pub fn plan(obj: &Object, v: &Permissions, _: &SystemAccounts, live: u32) -> Res
     let dir = obj.meta.is_dir();
     let before = Acl::compile(obj.rules()?.as_ref(), dir)?;
     let after = Acl::compile(v.access.as_ref(), dir)?;
-    let mut ops = Vec::from_iter(Change::new(before, after, dir).map(Effect::Rules));
-    ops.extend((mode != live & 0o7777).then_some(Effect::Mode(mode)));
+    let mut ops = Vec::from_iter(ListChange::new(before, after, dir).map(Change::Rules));
+    ops.extend((mode != live & 0o7777).then_some(Change::Mode(mode)));
     Ok(ops)
 }

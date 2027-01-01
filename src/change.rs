@@ -5,7 +5,7 @@ use crate::{
     Result,
     identity::Sid,
     native::{Object, change_mode, put_attribute},
-    permissions::DEFAULT,
+    permission_plan::DEFAULT,
     report::Component,
     security::Label,
     time::Time,
@@ -13,7 +13,7 @@ use crate::{
 
 #[allow(dead_code)]
 #[derive(PartialEq, Eq)]
-pub enum Effect {
+pub enum Change {
     Owner(u32),
     Group(u32),
     /// The owner on Windows before and after.
@@ -26,9 +26,9 @@ pub enum Effect {
     /// Take away what this mode lacks, before a list changes.
     Narrow(u32),
     /// Ordered rules, which replace the mode.
-    Rules(crate::ordered::Change),
+    Rules(crate::ordered::ListChange),
     /// What Windows writes to the log.
-    Audit(crate::ordered::Change),
+    Audit(crate::ordered::ListChange),
     /// Only the special mode bits, because chmod can rewrite ordered rules.
     Special(u32),
     /// A security label before and after.
@@ -40,7 +40,7 @@ pub enum Effect {
     /// All flags before and after.
     Flags(u32, u32),
 }
-impl Effect {
+impl Change {
     pub fn component(&self) -> Component {
         match self {
             Self::Owner(_) | Self::WindowsOwner(..) => Component::Owner,
@@ -151,7 +151,7 @@ impl Effect {
             Self::Time(_, time) => obj.set_modified(*time)?,
             Self::Attr(batch) => {
                 let f = obj.access()?;
-                crate::protected::with_write(obj, || batch.apply(f))?
+                crate::lent_access::with_write(obj, || batch.apply(f))?
             }
             _ => crate::native::apply(self, obj.access()?)?,
         }
@@ -161,17 +161,17 @@ impl Effect {
 
 #[test]
 fn a_list_comes_between_a_narrower_and_the_new_mode() {
-    let list = Effect::Acl(crate::permissions::ACCESS, None).rank();
-    assert!(Effect::Narrow(0).rank() == list && list < Effect::Mode(0).rank());
-    assert!(Effect::Mode(0).rank() < Effect::Special(0).rank());
-    assert!(Effect::Mode(0).requires(&Effect::Narrow(0)));
+    let list = Change::Acl(crate::permission_plan::ACCESS, None).rank();
+    assert!(Change::Narrow(0).rank() == list && list < Change::Mode(0).rank());
+    assert!(Change::Mode(0).rank() < Change::Special(0).rank());
+    assert!(Change::Mode(0).requires(&Change::Narrow(0)));
 }
 #[test]
 fn one_label_does_not_stand_for_another() {
-    let label = |label| Effect::Label(label, None, None);
+    let label = |label| Change::Label(label, None, None);
     let selinux = label(Label::Selinux);
-    assert!(selinux.same(&Effect::Label(Label::Selinux, None, Some(vec![1]))));
+    assert!(selinux.same(&Change::Label(Label::Selinux, None, Some(vec![1]))));
     // All of these are shown as xattrs or perms.
     assert!(!selinux.same(&label(Label::Smack)));
-    assert!(!Effect::Mode(0).same(&Effect::Special(0)));
+    assert!(!Change::Mode(0).same(&Change::Special(0)));
 }

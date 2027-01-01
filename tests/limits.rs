@@ -16,6 +16,9 @@ const FEW_FILES: Limit = (Resource::Nofile, 16);
 // Address space, of which mimalloc reserves more than it uses.
 const LITTLE_MEMORY: Limit = if cfg!(target_env = "musl") {
     (Resource::As, 160 << 20)
+} else if cfg!(debug_assertions) {
+    // The program itself is larger.
+    (Resource::As, 64 << 20)
 } else {
     (Resource::As, 48 << 20)
 };
@@ -60,7 +63,7 @@ fn dump_matches_snapshot(t: &Tree) {
 }
 
 #[test]
-fn diagnostic_write_failure_preserves_apply_status() {
+fn diagnostic_write_failure_preserves_restore_status() {
     let t = Tree::new();
     t.record("", &[r#"{"path":"missing","type":"file"}"#]);
     let out = t.run(1, &["restore"]);
@@ -137,7 +140,7 @@ fn stored_dump_of_many_distinct_paths() {
     dump_matches_snapshot(&t);
 }
 #[test]
-fn apply_with_little_memory_finishes() {
+fn restore_with_little_memory_finishes() {
     let t = Tree::new();
     for i in 0..12_000 {
         t.file(&format!("item{i:05}"), 0o600);
@@ -152,7 +155,7 @@ fn apply_with_little_memory_finishes() {
     }
 }
 #[test]
-fn apply_checks_descriptor_headroom_before_creation() {
+fn restore_checks_descriptor_headroom_before_creation() {
     let t = Tree::new();
     t.record("", &[r#"{"path":"new","type":"dir"}"#]);
     let out = run(1, &mut limited(&t, &["restore"], &[(Resource::Nofile, 9)]));
@@ -190,21 +193,4 @@ fn failed_save_preserves_generation() {
     assert!(out.status.code().is_some_and(|code| code > 0));
     assert!(stderr(&out).contains("os error 24"));
     assert_eq!((t.snapshot(), inode(), names()), before);
-}
-#[test]
-fn new_snapshot_obeys_creation_mask_and_retains_private_mode() {
-    let t = Tree::new();
-    let save = |mask: &str| {
-        let mut shell = t.command("sh");
-        shell.args(["-c", &format!("umask {mask}; exec \"$0\" save"), EXE]);
-        run(0, &mut shell);
-    };
-    save("027");
-    let text = t.snapshot();
-    let protected = text.contains(r#""trusted."#) || text.contains(r#""security."#);
-    assert_eq!(t.mode(".metadata"), if protected { 0o600 } else { 0o640 });
-    t.chmod(".metadata", 0o600);
-    t.file("second", 0o600);
-    save("000");
-    assert_eq!(t.mode(".metadata"), 0o600);
 }

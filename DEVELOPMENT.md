@@ -4,28 +4,29 @@ How we change the code, and what it does not show. [CONTRIBUTING.md](CONTRIBUTIN
 
 ## Code
 
-- The library never prints, uses the current folder or takes over signals, as other programs use it too. Only `main.rs` reads options and prints.
-- Report with `notice!` or `Summary`: `error: PATH: PROPERTY: REASON` if something was not done, else `warning: …`. Print nothing if all went well.
+- The library never prints, uses the current folder, takes over signals or changes the umask, as other programs use it too. Only `main.rs` and its modules `show` and `hooks` read options and print.
+- Report with `fail` if something was not done, which makes the command fail, else with `warn`. Give the path on its own, and the same text for the same problem: programs read it, and `main.rs` counts it. It is shown as `error: PATH: PROPERTY: REASON` if something was not done, else `warning: …`. Print nothing if all went well.
 - If this system cannot hold a value, return `Unsupported`, which is no failure.
 - First look whether we already have it. `grep -rm2 '^//!' src` says what each file is for.
-- Do not add code for older snapshots.
+- Do not add code for older snapshots, or for systems older than [our minimums](#updates).
 - Comments say why, for somebody who never saw the old code. Mark a known limit: `shortcut: <the limit>, <when to change it>`.
 - Write short, plain sentences, also in messages and guides. The repository is public: no private details.
 
 ### Structure
 
 - Code for one system goes into `src/linux`, `src/bsd`, which macOS shares, or `src/windows`, and code for every Unix into `src/unix`. All else is shared. What shared code calls in `native`, `rules`, `flag_bits` (the file `flags.rs`) or `xattrs` must exist for all three.
-- `diff` and `restore` share one plan, the `Effect`s: `restore` applies them, `diff` prints them. Never compare anything a second time for `diff`.
+- `diff` and `restore` share one plan, the `Change`s: `restore` applies them, `diff` prints them. Never compare anything a second time for `diff`.
 - In an `Entry`, a missing value means that nobody knows it. In a `Line`, its JSON, it means that the file has none, unless `unknown` names it. Mixing them up makes `restore` remove things.
 - `save` merges what it sees with the old snapshot (`reconcile` in `src/commands/tree.rs`), to keep what this system cannot hold.
 - `Entries` are in a temporary file because a tree can be huge. Load one at a time.
-- Reach objects through `Binding` and open handles, not by path: a path can follow a link that somebody just made.
+- Reach objects through `PathIds` and open handles, not by path: a path can follow a link that somebody just made.
 
 ### Checklist
 
 - A test goes into `tests/commands.rs`, which runs on every Unix, or into `tests/linux.rs` if other systems lack the feature. For Windows, use `src/windows/tests.rs`, or `tests/windows.rs` for the command line and the hooks.
 - `tests/native/root.sh` runs on every Unix, so it cannot use options of GNU tools only.
 - A change of the [snapshot format](docs/snapshot-format.md) also changes its tables and the [examples](examples), which the tests read and rewrite. An incompatible one needs a new number in `metastore`, in the first line.
+- If the library changes, update its comments in `src`, which docs.rs shows. Link to other types, say which errors are possible, and add an example if the use is not obvious.
 - If users notice the change, update `docs/manual.md`, and `README.md` only if a newcomer needs it.
 - Correct what becomes wrong in `CONTRIBUTING.md` and `SECURITY.md`. Surprises and open points go into this file. Add no other guides.
 
@@ -49,14 +50,15 @@ Commits follow [Conventional Commits](https://www.conventionalcommits.org/en/v1.
 
 ### Output
 
-- `notice!` reaches the caller through a listener of each thread. A worker thread has none, so it returns its notices.
+- `warn` and `fail` reach the caller through what each thread stores for its command. A worker thread has none, so it returns its notices.
 - `diff` prints what `restore` planned, not a comparison of two texts. Files that are not recorded are only mentioned, and never change its exit code. A value that cannot be read back is only shown as `unknown`.
 
 ### Snapshot
 
-- Taking a name off `fields` drops its values at the next `save`, which says on how many lines.
+- Taking a name off `fields` drops its values at the next `save`, which says on how many lines. Lines that `paths` or `ignore` leave out are dropped too. `diff` and `restore` only skip them.
 - Only the folder of the snapshot decides where its lock is, so that everybody uses the same one. With `GIT_DIR` outside the worktree, `.metadata.lock` therefore lands beside the snapshot and stays there.
 - `gix-ignore` reads the ignore files. With `core.ignoreCase` on, it differs from Git for brackets with one case only, such as `[A]`, or a range that runs backwards. `[Bb]in/` works as in Git.
+- Reading the umask by changing it would give files of other threads the wrong mode. So FreeBSD and macOS 27 tell it, and elsewhere outside Linux we ask `/bin/sh`. Without an answer, a new snapshot is private and a message says so.
 
 ### Accounts
 
@@ -84,7 +86,7 @@ Commits follow [Conventional Commits](https://www.conventionalcommits.org/en/v1.
 
 ## Windows
 
-The code is in `src/windows`. `src/foreign.rs` converts permissions and is tested everywhere.
+The code is in `src/windows`. `src/os_conversion.rs` converts permissions and is tested everywhere.
 
 ### What Windows does
 
@@ -169,8 +171,10 @@ Change the two AUR packages only in `.github/aur`, as each release replaces thos
 | Rust | `rust-toolchain.toml` and `mise.toml`: change both | Renovate |
 | Other tools | `mise.toml` | Renovate |
 | Actions, pinned to exact commits so that nobody can change what they do | `.github/workflows` | Renovate |
-| Versions of the BSDs | `ci.yml`, `release.yml` and `docs/manual.md` | nobody |
+| Versions of the BSDs, macOS and Windows | `ci.yml`, `release.yml` and `docs/manual.md` | nobody |
 | Fedora, for its SELinux policy | `tests/native/linux_guest.sh` | nobody |
+
+We support a version of a system as long as its maker does without paid extensions, and only if it needs no special code. After that, the next minor version may drop it, and its release notes say so. Never block an older system. `docs/manual.md` lists the oldest ones.
 
 FreeBSD, OpenBSD and DragonFly BSD use their own Rust, so `rust-version` in `Cargo.toml` must not be newer than theirs.
 
@@ -179,7 +183,8 @@ FreeBSD, OpenBSD and DragonFly BSD use their own Rust, so `rust-version` in `Car
 Each needs a person or a computer that CI does not have. [Tell us](https://github.com/mnalmahmud/metastore-rs/issues/new/choose) how it went.
 
 - Windows: company (domain) accounts, which need a server of their own, and network drives of other systems, such as Samba. CI only uses a share of the same Windows.
-- Windows versions other than Server 2025 and, on ARM, Windows 11.
+- Windows 11 on `x86_64`. CI has it on ARM, and Server 2022 and 2025 on `x86_64`.
+- Linux 5.14, the oldest that we support. CI has a much newer one.
 - Macs with an Intel processor.
 - Accounts from LDAP: tried once by hand with OpenLDAP, through `nslcd` and through SSSD, but not in CI.
 - FreeBSD's label policies: CI tests that the labels are saved and restored, not what the system then allows. That would cut off the connection to its machine.

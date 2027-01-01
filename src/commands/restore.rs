@@ -1,91 +1,95 @@
 //! Check every entry, create missing directories, then diff or restore.
 //! Nothing permanent happens before all entries have been checked.
 use super::{
-    adapt::{local_intent, project_permissions},
+    adapt::{drop_unsupported, simplify_permissions},
     directories::{create_directory, prune},
     *,
 };
 use crate::{
-    effect::Effect,
+    change::Change,
+    difference::Property,
     entry::{Entry, Kind},
     execution::Execution,
     identity::{Identity, Role},
     path_index::Paths,
-    plan::{Plan, plan, read_policy},
+    plan::{Plan, permission_planner, plan},
+    positions::Positions,
     relpath::parent_of,
     report::{Component, Failures, Problem, Stage},
-    work::Work,
 };
 
 struct Run<'a> {
     tree: &'a Tree,
     entries: &'a Entries,
     verbose: bool,
-    options: crate::Restore,
-    /// Otherwise only say what would change.
-    apply: bool,
-    found: &'a mut dyn FnMut(Difference) -> io::Result<()>,
+    options: &'a crate::RestoreOptions,
+    /// Receives what differs, or what was changed.
+    found: Option<&'a mut dyn FnMut(Difference) -> io::Result<()>>,
     /// Entries that differ from the snapshot for this run only.
     merged: Entries,
-    aliases: HashMap<(u64, u64), crate::links::Group<'a>>,
+    hard_links: HashMap<(u64, u64), crate::links::HardLinks<'a>>,
     /// Accounts as they are when the first change needs them. Asking again for
     /// each file could start `getent` thousands of times.
     accounts: SystemAccounts,
     /// Directories opened for this run, parents first.
-    opened: Vec<(&'a Path, crate::protected::Restore)>,
+    opened: Vec<(&'a Path, crate::lent_access::LentAccess)>,
     failures: Failures,
     /// Directories that did not exist, which count as changed.
     created: HashSet<&'a Path>,
     outcome: Outcome,
 }
 struct Inspected<'a> {
-    work: Work,
+    positions: Positions,
     comparisons: Vec<(&'a Path, Comparison)>,
     spellings: Spellings<'a>,
 }
 struct Admitted {
-    work: Work,
+    positions: Positions,
     /// Unrecorded parents of missing directories, as they were checked.
-    external: Work,
+    external: Positions,
 }
 
 pub(super) fn restore(
     tree: &Tree,
     entries: &Entries,
     scope: &[PathBuf],
+    options: &crate::RestoreOptions,
     verbose: bool,
-    options: crate::Restore,
-    apply: bool,
-    found: &mut dyn FnMut(Difference) -> io::Result<()>,
+    found: Option<&mut dyn FnMut(Difference) -> io::Result<()>>,
 ) -> Result<Outcome> {
     let mut run = Run {
         tree,
         entries,
         verbose,
         options,
-        apply,
-        found,
+        // The reference has to be as short as the others.
+        found: found.map(|found| found as _),
         merged: Entries::new(),
-        aliases: HashMap::new(),
+        hard_links: HashMap::new(),
         accounts: tree.accounts.again(),
         opened: vec![],
-        failures: Failures::new(verbose),
+        failures: Failures::default(),
         created: HashSet::new(),
         outcome: NOTHING,
     };
     run.open_directories()?;
     let Inspected {
-        work,
+        positions,
         mut comparisons,
         mut spellings,
     } = run.inspect()?;
-    let admitted = run.admit(work)?;
+    let admitted = run.admit(positions)?;
     tree.check_selection()?;
-    if apply {
+    if tree.apply {
         let ready = run.create(admitted)?;
         let blocked = run.failures.count() != 0;
-        let removed = run.prune(&ready, blocked, &mut spellings)?;
+        let mut removed = vec![];
+        let pruned = run.prune(&ready, blocked, &mut spellings, &mut removed);
         run.outcome.changed += removed.len();
+        for p in &removed {
+            run.tell(Difference::kinds(p, Property::Extra, None, Some(Kind::Dir)))?;
+        }
+        pruned?;
         drop(spellings);
         tree.check_selection()?;
         // The names of one file can be in several folders, so do those files while
@@ -94,7 +98,7 @@ pub(super) fn restore(
             for row in ready.replay_back(entries) {
                 let (p, id) = row?;
                 let id = id.ok_or("missing execution identity")?;
-                let group = run.aliases.get(&id.target.node);
+                let group = run.hard_links.get(&id.target.node);
                 if group.is_some_and(|g| !g.others.is_empty()) != linked {
                     continue;
                 }
@@ -113,12 +117,13 @@ pub(super) fn restore(
             Comparison::Present(_) => false,
         };
         let blocked = run.failures.count() != 0 || comparisons.iter().any(stuck);
-        let extra = run.prune(&admitted.work, blocked, &mut spellings)?;
+        let mut extra = vec![];
+        run.prune(&admitted.positions, blocked, &mut spellings, &mut extra)?;
         let mut unrecorded = tree.unrecorded(entries, scope, &mut spellings)?;
         let gone: HashSet<_> = extra.iter().collect();
         unrecorded.retain(|(p, _)| !gone.contains(p));
         drop(spellings);
-        for row in admitted.work.replay(entries) {
+        for row in admitted.positions.replay(entries) {
             let (_, p, id) = row?;
             comparisons.push((
                 p,
@@ -135,21 +140,36 @@ pub(super) fn restore(
                 Comparison::Present(id) => run.execute(p, id)?,
                 Comparison::Missing => {
                     run.outcome.changed += 1;
-                    (run.found)(Difference::kinds(p, "missing", entries.kind(p), None))?
+                    run.tell(Difference::kinds(
+                        p,
+                        Property::Missing,
+                        entries.kind(p),
+                        None,
+                    ))?
                 }
                 Comparison::Other(live) => {
                     run.outcome.changed += 1;
                     let recorded = entries.kind(p);
-                    (run.found)(Difference::kinds(p, "type", recorded, Some(live)))?
+                    run.tell(Difference::kinds(p, Property::Type, recorded, Some(live)))?
                 }
             }
         }
         for p in extra {
             run.outcome.changed += 1;
-            (run.found)(Difference::kinds(&p, "extra", None, Some(Kind::Dir)))?;
+            run.tell(Difference::kinds(
+                &p,
+                Property::Extra,
+                None,
+                Some(Kind::Dir),
+            ))?;
         }
         for (p, kind) in unrecorded {
-            (run.found)(Difference::kinds(&p, "unrecorded", None, Some(kind)))?;
+            run.tell(Difference::kinds(
+                &p,
+                Property::Unrecorded,
+                None,
+                Some(kind),
+            ))?;
         }
     }
     let message = match (run.failures.count(), run.outcome.entries) {
@@ -159,7 +179,11 @@ pub(super) fn restore(
             "{failed} of {} could not be {}",
             // A folder can fail before anything in it was counted.
             crate::report::entries(all.max(failed)),
-            if apply { "fully restored" } else { "compared" }
+            if tree.apply {
+                "fully restored"
+            } else {
+                "compared"
+            }
         ),
     };
     Err(crate::report::Incomplete(message).into())
@@ -175,7 +199,7 @@ impl<'a> Run<'a> {
     /// A directory without search permission hides everything below it. Let
     /// its owner in until its own turn comes, after all its descendants.
     fn open_directories(&mut self) -> Result<()> {
-        if !self.apply {
+        if !self.tree.apply {
             return Ok(());
         }
         for p in self.entries.keys().filter(|p| self.entries.directory(p)) {
@@ -184,7 +208,7 @@ impl<'a> Run<'a> {
                 || self.tree.beyond(p)
                 || self.tree.index.active
                     && !self.tree.index.required_parent(p)
-                    && self.tree.closed_directory(p).unwrap_or(true)
+                    && self.tree.git_never_enters(p).unwrap_or(true)
             {
                 continue;
             }
@@ -198,7 +222,7 @@ impl<'a> Run<'a> {
                 && owned(&obj.meta)
                 && !pseudo_filesystem(&obj.handle)?
                 && !obj.searchable()
-                && let Ok(opened) = crate::protected::grant(&obj, ENTER)
+                && let Ok(opened) = crate::lent_access::grant(&obj, ENTER)
             {
                 self.tree
                     .opened
@@ -209,6 +233,11 @@ impl<'a> Run<'a> {
         }
         Ok(())
     }
+    fn tell(&mut self, difference: Difference) -> io::Result<()> {
+        self.found
+            .as_mut()
+            .map_or(Ok(()), |found| found(difference))
+    }
     fn load(&self, p: &Path) -> Result<Entry> {
         if self.merged.contains_key(p) {
             self.merged.load(p)
@@ -218,12 +247,13 @@ impl<'a> Run<'a> {
     }
 
     fn inspect(&mut self) -> Result<Inspected<'a>> {
-        let (tree, entries, apply) = (self.tree, self.entries, self.apply);
+        let (tree, entries, apply) = (self.tree, self.entries, self.tree.apply);
         let options = self.options;
         let mut comparisons = Vec::new();
         let mut spellings = Spellings::new(apply);
-        let directories = tree.restore_directories(entries, &mut spellings, &mut self.failures)?;
-        let mut work = Work::default();
+        let directories =
+            tree.directories_to_restore(entries, &mut spellings, &mut self.failures)?;
+        let mut positions = Positions::default();
         let mut folder = Folder::default();
         for (ordinal, p) in entries.keys().enumerate() {
             crate::signals::Interrupts::check()?;
@@ -236,7 +266,7 @@ impl<'a> Run<'a> {
             }
             self.outcome.entries += 1;
             spellings.prefixes(&tree.root, p, |q| entries.directory(q))?;
-            let (binding, mut obj) = match folder.inspect(&tree.root, p) {
+            let (ids, mut obj) = match folder.inspect(&tree.root, p) {
                 Ok(obj) => obj,
                 Err(err) if err.kind() == io::ErrorKind::NotFound => {
                     if tree.existing_only {
@@ -244,7 +274,7 @@ impl<'a> Run<'a> {
                         continue;
                     }
                     if apply && dir {
-                        work.push(ordinal, None);
+                        positions.push(ordinal, None);
                     } else if apply {
                         self.failures.add(p, "missing")
                     } else {
@@ -263,12 +293,15 @@ impl<'a> Run<'a> {
                     continue;
                 }
             };
-            let id = obj.evidence.node;
-            if tree.dest.excluded(id) || pseudo_filesystem(&obj.handle)? || tree.mounted(p, &obj) {
+            let id = obj.file_id.node;
+            if tree.dest.is_snapshot_or_lock(id)
+                || pseudo_filesystem(&obj.handle)?
+                || tree.mounted(p, &obj)
+            {
                 self.outcome.entries -= 1;
                 continue;
             }
-            spellings.record(&tree.root, p, obj.evidence)?;
+            spellings.record(&tree.root, p, obj.file_id)?;
             if entries.kind(p) == Some(Kind::Symlink) && tree.index.stands_for_link(p, &obj.meta) {
                 self.outcome.entries -= 1;
                 continue;
@@ -286,16 +319,19 @@ impl<'a> Run<'a> {
                 continue;
             }
             if obj.meta.links > 1 && !dir {
-                let group = self.aliases.entry(id).or_insert(crate::links::Group {
-                    first: p,
-                    links: obj.meta.links,
-                    seen: 0,
-                    others: vec![],
-                    conflict: None,
-                });
+                let group = self
+                    .hard_links
+                    .entry(id)
+                    .or_insert(crate::links::HardLinks {
+                        first: p,
+                        links: obj.meta.links,
+                        seen: 0,
+                        others: vec![],
+                        conflict: None,
+                    });
                 group.seen += 1;
                 if group.seen > 1 {
-                    group.others.push((p, binding));
+                    group.others.push((p, ids));
                     if group.conflict.is_none() {
                         let source = if group.seen == 2 {
                             entries
@@ -317,18 +353,18 @@ impl<'a> Run<'a> {
                 }
             }
             // Fail before any change if this object cannot be opened.
-            if apply && let Err(err) = obj.prepare() {
+            if apply && let Err(err) = obj.ensure_readable() {
                 self.failures.record(p, Stage::Preflight, err);
                 continue;
             }
-            work.push(ordinal, Some(binding));
+            positions.push(ordinal, Some(ids));
         }
         drop(directories);
         if apply && !options.prune {
             spellings = Spellings::default();
         }
         Ok(Inspected {
-            work,
+            positions,
             comparisons,
             spellings,
         })
@@ -336,45 +372,42 @@ impl<'a> Run<'a> {
 
     /// Settle hard links, fit entries to this system and check live
     /// prerequisites before any directory is created or property changed.
-    fn admit(&mut self, work: Work) -> Result<Admitted> {
+    fn admit(&mut self, positions: Positions) -> Result<Admitted> {
         let entries = self.entries;
         let mut admitted = Admitted {
-            work: Work::default(),
-            external: Work::default(),
+            positions: Positions::default(),
+            external: Positions::default(),
         };
         // Directories whose recorded permissions cannot be expressed here.
         let mut unprepared = Paths::default();
-        for row in work.replay(entries) {
+        for row in positions.replay(entries) {
             let (ordinal, p, obj) = row?;
             crate::signals::Interrupts::check()?;
-            if let Some(group) = obj.and_then(|id| self.aliases.get(&id.target.node)) {
+            if let Some(group) = obj.and_then(|id| self.hard_links.get(&id.target.node)) {
                 if let Some(reason) = &group.conflict {
-                    self.failures.record(p, Stage::Aliases, reason);
+                    self.failures.record(p, Stage::HardLinks, reason);
                     continue;
                 }
                 if self.verbose && group.links > group.seen {
-                    crate::report::notice!(
-                        "warning: {}: other names of this file get the same metadata",
-                        display(p)
-                    )
+                    let text = "other names of this file get the same metadata";
+                    warn(Some(p), text);
                 }
             }
             let recorded = self.load(p)?;
             let mut entry = recorded.clone();
-            local_intent(&mut entry, p, self.verbose);
-            let translated = project_permissions(
+            drop_unsupported(p, &mut entry, self.verbose);
+            let simplified = simplify_permissions(
                 self.tree,
                 entries,
                 p,
                 &mut entry,
                 self.options,
-                self.apply,
                 self.verbose,
             );
-            let check = match translated {
+            let check = match simplified {
                 Err(err) if obj.is_none() => Err(err),
-                translated => {
-                    if let Err(err) = translated {
+                simplified => {
+                    if let Err(err) = simplified {
                         self.failures
                             .problem(p, &Problem::new(Component::Perms, err));
                         *entry.sides_mut().0 = None;
@@ -390,8 +423,8 @@ impl<'a> Run<'a> {
                     continue;
                 }
             };
-            for message in crate::identity::fallbacks(&self.tree.accounts, &entry) {
-                self.tree.notes.add(p, message);
+            for message in crate::identity::fallbacks(&entry, &self.tree.accounts) {
+                warn(Some(p), message);
             }
             if entry != recorded {
                 self.merged.insert(p.to_owned(), &entry)?;
@@ -399,7 +432,7 @@ impl<'a> Run<'a> {
             if parent.is_some() {
                 admitted.external.push(ordinal, parent);
             }
-            admitted.work.push(ordinal, obj);
+            admitted.positions.push(ordinal, obj);
         }
         Ok(admitted)
     }
@@ -408,10 +441,10 @@ impl<'a> Run<'a> {
     fn prerequisites(
         &self,
         p: &Path,
-        obj: Option<Binding>,
+        obj: Option<PathIds>,
         unprepared: &Paths<()>,
-    ) -> Result<Option<Binding>> {
-        if !self.apply || obj.is_some() {
+    ) -> Result<Option<PathIds>> {
+        if !self.tree.apply || obj.is_some() {
             return Ok(None);
         }
         let parent = parent_of(p);
@@ -421,20 +454,20 @@ impl<'a> Run<'a> {
         if self.entries.contains_key(parent) {
             return Ok(None);
         }
-        let (id, live) = Binding::inspect(&self.tree.root, parent)?;
+        let (id, live) = PathIds::inspect(&self.tree.root, parent)?;
         if !live.meta.is_dir() || pseudo_filesystem(&live.handle)? {
             return Err("unavailable creation parent".into());
         }
         Ok(Some(id))
     }
 
-    /// Create missing directories and return the work with every identity.
-    fn create(&mut self, admitted: Admitted) -> Result<Work> {
+    /// Create missing directories and return the positions with every identity.
+    fn create(&mut self, admitted: Admitted) -> Result<Positions> {
         let entries = self.entries;
-        let mut ready = admitted.work.finalization(&self.tree.root)?;
-        let mut parents: Vec<(&Path, Binding)> = Vec::new();
+        let mut ready = admitted.positions.finalization(&self.tree.root)?;
+        let mut parents: Vec<(&Path, PathIds)> = Vec::new();
         let mut external = admitted.external.replay(entries);
-        for row in admitted.work.replay(entries) {
+        for row in admitted.positions.replay(entries) {
             let (ordinal, p, obj) = row?;
             crate::signals::Interrupts::check()?;
             // The immutable entry index uses component order, keeping all
@@ -448,18 +481,17 @@ impl<'a> Run<'a> {
                 let parent = if entries.contains_key(parent_of(p)) {
                     None
                 } else {
-                    let (index, _, binding) =
-                        external.next().ok_or("missing parent evidence")??;
+                    let (index, _, ids) = external.next().ok_or("missing parent evidence")??;
                     if index != ordinal {
                         return Err("creation parent index changed".into());
                     }
-                    binding
+                    ids
                 };
                 match create_directory(
                     self.tree,
-                    &self.accounts,
-                    p,
                     entries,
+                    p,
+                    &self.accounts,
                     &parents,
                     &self.merged,
                     parent,
@@ -467,6 +499,8 @@ impl<'a> Run<'a> {
                     Ok(id) => {
                         self.created.insert(p);
                         self.outcome.changed += 1;
+                        let missing = Property::Missing;
+                        self.tell(Difference::kinds(p, missing, Some(Kind::Dir), None))?;
                         id
                     }
                     Err(err) => {
@@ -490,48 +524,44 @@ impl<'a> Run<'a> {
     /// only find them.
     fn prune(
         &mut self,
-        ready: &Work,
+        ready: &Positions,
         blocked: bool,
         spellings: &mut Spellings,
-    ) -> Result<Vec<PathBuf>> {
+        found: &mut Vec<PathBuf>,
+    ) -> Result<()> {
         let (tree, entries) = (self.tree, self.entries);
         if !self.options.prune {
-            return Ok(vec![]);
+            return Ok(());
         }
         if tree.existing_only || tree.conflicted || blocked {
-            crate::report::notice!(
-                "warning: --prune removed nothing, because not everything can be restored"
-            );
-            return Ok(vec![]);
+            let text = "--prune removed nothing, because not everything can be restored";
+            warn(None, text);
+            return Ok(());
         }
         tree.check_selection()?;
-        let mut found = vec![];
         let mut stuck = Default::default();
         for row in ready.replay(entries) {
-            let (_, p, binding) = row?;
+            let (_, p, ids) = row?;
             if entries.directory(p)
                 && (p == Path::new(".")
                     || !entries.directory(Path::new("."))
                         && !p.ancestors().skip(1).any(|q| entries.directory(q)))
             {
-                binding
-                    .ok_or("missing prune anchor identity")?
+                ids.ok_or("missing prune anchor identity")?
                     .reopen(&tree.root, p)?;
-                prune(
-                    tree, entries, p, self.apply, spellings, &mut found, &mut stuck,
-                )?;
+                prune(tree, entries, p, spellings, found, &mut stuck)?;
             }
         }
         for (p, reason) in stuck {
-            if self.apply {
+            if self.tree.apply {
                 // The message at the end says how many of all entries failed.
                 self.outcome.entries += usize::from(!entries.contains_key(&p));
                 self.failures.add(&p, reason);
             } else {
-                tree.notes.add(&p, reason);
+                warn(Some(&p), reason);
             }
         }
-        Ok(found)
+        Ok(())
     }
 
     /// Close the folders from this path on. Everything in them is done, even if
@@ -544,33 +574,36 @@ impl<'a> Run<'a> {
         }
     }
     /// Report or change one object. Only a failure to report stops the run.
-    fn execute(&mut self, p: &Path, id: Binding) -> Result<()> {
+    fn execute(&mut self, p: &Path, id: PathIds) -> Result<()> {
         let e = &self.load(p)?;
         crate::signals::Interrupts::check()?;
         let mut stage = Stage::Execute;
-        if self.apply {
-            if let Err(err) = self.update(p, id, e, &mut stage) {
+        if self.tree.apply {
+            let mut done = vec![];
+            if let Err(err) = self.update(p, id, e, &mut stage, &mut done) {
                 self.failures.record(p, stage, err);
             }
-            return Ok(());
+            return done
+                .into_iter()
+                .try_for_each(|d| self.tell(d))
+                .map_err(Into::into);
         }
         match self.compare(p, id, e) {
-            Ok(rows) => rows.into_iter().try_for_each(&mut self.found)?,
+            Ok(rows) => rows.into_iter().try_for_each(|d| self.tell(d))?,
             Err(err) => self.failures.record(p, Stage::Inspect, err),
         }
         Ok(())
     }
 
     /// Reopen the object and check every other name recorded for it.
-    fn check_links(&self, id: Binding, obj: &Object) -> Result<()> {
-        let group = self.aliases.get(&id.target.node);
+    fn check_links(&self, id: PathIds, obj: &Object) -> Result<()> {
+        let group = self.hard_links.get(&id.target.node);
         if !obj.meta.is_dir() && obj.link_count()? != group.map_or(1, |g| g.links) {
             return Err("link count changed".into());
         }
-        for (name, binding) in group.iter().flat_map(|g| &g.others) {
+        for (name, ids) in group.iter().flat_map(|g| &g.others) {
             crate::signals::Interrupts::check()?;
-            binding
-                .reopen(&self.tree.root, name)
+            ids.reopen(&self.tree.root, name)
                 .map_err(|err| format!("{}: {err}", display(name)))?;
         }
         Ok(())
@@ -579,12 +612,12 @@ impl<'a> Run<'a> {
     fn note_unsupported(&self, p: &Path, reasons: impl IntoIterator<Item = String>) {
         if self.verbose {
             for reason in reasons {
-                self.tree.notes.add(p, reason);
+                warn(Some(p), reason);
             }
         }
     }
 
-    fn compare(&mut self, p: &Path, id: Binding, e: &Entry) -> Result<Vec<Difference>> {
+    fn compare(&mut self, p: &Path, id: PathIds, e: &Entry) -> Result<Vec<Difference>> {
         let obj = id.reopen(&self.tree.root, p)?;
         self.check_links(id, &obj)?;
         let plan = plan(&obj, e, &self.tree.accounts, None);
@@ -592,17 +625,24 @@ impl<'a> Run<'a> {
         for problem in &plan.problems {
             self.failures.problem(p, problem);
         }
-        let rows = crate::difference::find(p, &obj, e, &plan.effects, &self.tree.accounts)?;
+        let rows = crate::difference::find(p, &obj, e, &plan.changes, &self.tree.accounts)?;
         self.outcome.changed += usize::from(!rows.is_empty());
         Ok(rows)
     }
 
-    fn update(&mut self, p: &Path, id: Binding, e: &Entry, stage: &mut Stage) -> Result<()> {
+    fn update(
+        &mut self,
+        p: &Path,
+        id: PathIds,
+        e: &Entry,
+        stage: &mut Stage,
+        done: &mut Vec<Difference>,
+    ) -> Result<()> {
         let mut obj = id.reopen(&self.tree.root, p)?;
         self.check_links(id, &obj)?;
-        obj.prepare()?;
+        obj.ensure_readable()?;
         let Plan {
-            effects,
+            changes,
             problems,
             unsupported,
             ids,
@@ -613,16 +653,24 @@ impl<'a> Run<'a> {
             problems,
             unsupported: vec![],
         };
-        let planned = effects.len();
+        let planned = changes.len();
+        // A new folder was already passed on as a whole.
+        if self.found.is_some() && planned != 0 && !self.created.contains(p) {
+            *done = crate::difference::find(p, &obj, e, &changes, &self.tree.accounts)
+                .unwrap_or_else(|_| crate::difference::bare(p, &changes));
+        }
         let result = if planned == 0 {
             Ok(())
         } else {
-            self.change(p, id, e, &mut obj, effects, &mut run)
+            self.change(p, id, e, &mut obj, changes, &mut run)
                 .and_then(|()| {
                     *stage = Stage::Verify;
                     self.verify(p, id, e, &mut obj, &mut run)
                 })
         };
+        if !done.is_empty() {
+            self.keep_done(p, id, e, &mut obj, done);
+        }
         let changed = run.unsupported.len() < planned;
         self.note_unsupported(p, run.unsupported.into_iter().map(|(_, reason)| reason));
         for problem in &run.problems {
@@ -634,34 +682,63 @@ impl<'a> Run<'a> {
         result
     }
 
+    /// Keep only what is now as it was saved. A change can be refused, or a
+    /// stricter one made in its place, and a message then says so.
+    fn keep_done(
+        &self,
+        p: &Path,
+        id: PathIds,
+        e: &Entry,
+        obj: &mut Object,
+        done: &mut Vec<Difference>,
+    ) {
+        let left = id.reopen(&self.tree.root, p).and_then(|now| {
+            obj.meta = now.meta;
+            let plan = plan(obj, e, &self.accounts, None);
+            let left = crate::difference::find(p, obj, e, &plan.changes, &self.accounts)?;
+            Ok((left, plan.problems))
+        });
+        let Ok((left, problems)) = left else {
+            done.clear();
+            return;
+        };
+        done.retain(|row| {
+            let same = |other: &Difference| {
+                other.property == row.property && (other.name.is_none() || other.name == row.name)
+            };
+            let unsure = |problem: &Problem| problem.component.property() == row.property;
+            !left.iter().any(same) && !problems.iter().any(unsure)
+        });
+    }
+
     fn change(
         &self,
         p: &Path,
-        id: Binding,
+        id: PathIds,
         e: &Entry,
         obj: &mut Object,
-        effects: Vec<Effect>,
+        changes: Vec<Change>,
         run: &mut Execution,
     ) -> Result<()> {
         let root = &self.tree.root;
         let accounts = &self.accounts;
-        if e.names_accounts() && plan(obj, e, accounts, None).effects != effects {
+        if e.names_accounts() && plan(obj, e, accounts, None).changes != changes {
             return Err("the file or its accounts changed meanwhile".into());
         }
-        self.note_reused_numbers(p, e, &effects, accounts)?;
-        crate::flags::with_access(obj, effects, false, |effects| {
+        self.note_reused_numbers(p, e, &changes, accounts)?;
+        crate::flags::without_protection(obj, changes, false, |changes| {
             run.run(
-                effects,
+                changes,
                 || {
                     self.check_links(id, obj)?;
                     id.reopen(root, p).map(drop)
                 },
-                |effect| effect.apply(obj),
+                |change| change.apply(obj),
                 |ids| {
                     let mut current = id.reopen(root, p)?;
-                    current.prepare()?;
-                    match read_policy(e, accounts)? {
-                        Some(policy) => policy.plan(&current, accounts, ids, false),
+                    current.ensure_readable()?;
+                    match permission_planner(e, accounts)? {
+                        Some(planner) => planner.plan(&current, accounts, ids, false),
                         None => Ok(Default::default()),
                     }
                 },
@@ -672,7 +749,7 @@ impl<'a> Run<'a> {
     fn verify(
         &self,
         p: &Path,
-        id: Binding,
+        id: PathIds,
         e: &Entry,
         obj: &mut Object,
         run: &mut Execution,
@@ -681,8 +758,8 @@ impl<'a> Run<'a> {
         obj.meta = id.reopen(&self.tree.root, p)?.meta;
         // Refused identities stay refused, so only real leftovers remain.
         let now = plan(obj, e, &self.accounts, Some(run.ids));
-        let skipped = |op: &Effect| run.unsupported.iter().any(|(e, _)| e.same(op));
-        let left = now.effects.iter().filter(|op| !skipped(op));
+        let skipped = |op: &Change| run.unsupported.iter().any(|(e, _)| e.same(op));
+        let left = now.changes.iter().filter(|op| !skipped(op));
         let left = left.map(|op| Problem::new(op.component(), "the change did not persist"));
         let left = Vec::from_iter(left);
         for problem in now.problems.into_iter().chain(left) {
@@ -699,21 +776,21 @@ impl<'a> Run<'a> {
         &self,
         p: &Path,
         e: &Entry,
-        effects: &[Effect],
+        changes: &[Change],
         accounts: &SystemAccounts,
     ) -> Result<()> {
-        for effect in effects {
-            let (role, number) = match *effect {
-                Effect::Owner(id) => (Role::Owner, id),
-                Effect::Group(id) => (Role::Group, id),
+        for change in changes {
+            let (role, number) = match *change {
+                Change::Owner(id) => (Role::Owner, id),
+                Change::Group(id) => (Role::Group, id),
                 _ => continue,
             };
             if let Some(Identity::Id(_)) = e.identity(role)
                 && let Some(name) = accounts.name(role, number)?
             {
                 let key = role.key();
-                self.tree.notes.add(
-                    p,
+                warn(
+                    Some(p),
                     format_args!("{key}: number {number} is {} on this system", name.encode()),
                 );
             }

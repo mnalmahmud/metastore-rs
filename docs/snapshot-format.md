@@ -3,7 +3,7 @@
 `.metadata` is text that people commit, review and merge. The files in
 [examples](../examples) show all of it: [git.jsonl](../examples/git.jsonl) an ordinary
 Git repository, [tree.jsonl](../examples/tree.jsonl) nearly every field and
-[exclude.jsonl](../examples/exclude.jsonl) only a header. The tests read and
+[ignore.jsonl](../examples/ignore.jsonl) only a header. The tests read and
 rewrite each of them.
 
 The first line is the header. Every other line is one path, read like this:
@@ -26,6 +26,9 @@ gives an unchanged file. `null` is never used.
 | `ignore` | What to leave out, written as in `.gitignore`. It wins over Git tracking the file |
 | `skip_mounts` | `true` leaves out every folder where another filesystem starts, and all below it. `diff` and `restore` then skip it too |
 | `aliases` | Other names of an account, see [below](#different-account-names) |
+
+You can change `paths` and `ignore` at any time. Lines that they then leave out are
+skipped with a warning, and the next `save` removes them.
 
 | In `fields` | The first `save` adds it | If a line does not have it |
 | --- | --- | --- |
