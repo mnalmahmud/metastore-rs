@@ -23,10 +23,10 @@ If a task conflicts with one, stop and ask.
 
 ## Ask first
 
-- Before each merge, tag, release or comment on GitHub.
+- Before each push, pull request, merge, tag, release or comment on GitHub.
 - Before anything that needs `sudo`. The person or CI can run `tests/native/root.sh`.
 
-No need to ask: a request for a change includes a branch, commits and a pull request, and `tests/native/linux_guest.sh` runs in a virtual machine.
+No need to ask: a request for a change includes a branch and commits on this computer, and `tests/native/linux_guest.sh` runs in a virtual machine.
 
 ## What to read
 
