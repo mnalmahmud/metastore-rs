@@ -108,10 +108,10 @@ struct Changes {
 impl From<Changes> for metastore::Restore {
     fn from(options: Changes) -> Self {
         // The last of the two wins, so only one of them is ever on.
-        Self {
-            prune: options.prune,
-            permissive: options.permissive,
-        }
+        let mut restore = Self::default();
+        restore.prune = options.prune;
+        restore.permissive = options.permissive;
+        restore
     }
 }
 fn notice(level: Level, text: impl std::fmt::Display) {

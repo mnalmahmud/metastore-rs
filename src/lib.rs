@@ -128,8 +128,10 @@ pub struct Metastore {
     messages: report::Listener,
 }
 
-/// How [`Metastore::restore`] restores.
+/// How [`Metastore::restore`] restores. Start with `Restore::default()` and change
+/// what you need.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Restore {
     /// Remove extra empty directories beneath recorded directories.
     pub prune: bool,
