@@ -17,12 +17,18 @@ name = "metastore"
 [[bin]]
 name = "metastore"
 path = "src/main.rs"
+required-features = ["cli"]
+
+[features]
+default = ["cli"]
+# What only the program needs. Programs that use the library can leave it out.
+cli = ["dep:anstream", "dep:clap", "dep:clap_complete", "dep:mimalloc"]
 
 [dependencies]
-anstream = "1"
+anstream = { version = "1", optional = true }
 anstyle = "1"
-clap = { version = "4", features = ["derive"] }
-clap_complete = "4"
+clap = { version = "4", features = ["derive"], optional = true }
+clap_complete = { version = "4", optional = true }
 gix = { version = "0.91", default-features = false, features = ["index", "sha1", "sha256"] }
 gix-ignore = "0.25"
 jiff = { version = "1", default-features = false, features = ["std"] }
@@ -49,7 +55,7 @@ windows-sys = { version = "0.101", features = [
 
 [target.'cfg(target_env = "musl")'.dependencies]
 # Saving many files takes about 10% longer with the allocator of musl.
-mimalloc = { version = "3", default-features = false }
+mimalloc = { version = "3", default-features = false, optional = true }
 
 [profile.release]
 codegen-units = 1

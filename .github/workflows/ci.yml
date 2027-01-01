@@ -61,6 +61,8 @@ jobs:
           minimum=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)
           rustup toolchain install "$minimum" --profile minimal
           cargo "+$minimum" check --locked --all-targets
+      - name: Check the library without the program
+        run: cargo check --locked --lib --no-default-features
 
   # Each system lints for itself, because the linter only sees the code for its system.
   linux:
