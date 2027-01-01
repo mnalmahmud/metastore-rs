@@ -1,51 +1,56 @@
-# Instructions for coding agents
-
 metastore saves the metadata of files in `.metadata` and restores it, often as root on `/etc`. A mistake can open a private file to everyone or lose what was recorded: correct and simple comes before clever.
 
-Before you change `src`, read "Rules that must not break" in [DEVELOPMENT.md](DEVELOPMENT.md). If a task conflicts with one of them, stop and ask. That file also has "Behaviour that surprises" and what Windows and each Unix do differently. Search it by heading, it is long.
+## Hard rules
 
-## This may be somebody's real computer
+If a task conflicts with one, stop and ask.
 
-- Run `metastore restore` and `install-hooks` only in a temporary folder, never in this repository or a real one.
-- Leave tests that need `sudo` to the person or CI, and never run `tests/native/freebsd*.sh`: they format disks. `linux_guest.sh` is safe, it uses a virtual machine.
-- Commit, push, tag or publish only when asked.
+- `save`, `diff` and `dump` never change the tree, not even for a moment: people run them to look. Only `restore` may briefly give the owner access, and it always takes that back.
+- By default, `restore` never grants more than was recorded. Only `--permissive` may.
+- One refused change never stops the others. The command then says so and exits 1. What a system does not support is skipped and is no failure: snapshots go from one system to another.
+- What `save` could not read is marked `unknown`, never left out. A missing value would tell `restore` to remove it.
+- Files are never deleted. Only `--prune` removes folders, and only empty ones.
+- An ignored folder is never opened, unless Git tracks something in it.
+- The snapshot is replaced in one step. Whatever goes wrong, a complete one is there, old or new.
+- A snapshot is checked to its last line before `restore` changes anything.
+- Links in the tree are never followed. The snapshot may come from somebody else, and a link could lead out of the tree.
+- Unsafe code stays in the modules that call the system.
 
-## Steps for a change
+## Never
 
-1. `grep -rm2 '^//!' src` says what each file is for. Use the helpers that are there.
-2. Make the smallest change that solves the whole problem. Prefer a good default or a word in the snapshot's first line to a new option.
-3. For a bug, write a test and see it fail without the fix.
-4. Test as you go, in seconds: `mise run test -- --test commands NAME` runs the tests in `tests/commands.rs` with NAME in their name, `mise run test -- --lib perms::` the unit tests of `src/perms.rs`. Outside Linux, end with `-- --test-threads=1`.
-5. At the end, run `mise exec -- cargo fmt`, then `mise run check`, which takes several minutes. For a shell script also `mise run shellcheck`, for a workflow `mise run arbitre`.
-6. Say what is untested. Only CI runs the tests of macOS, the BSDs and Windows, but you can lint `src/bsd` and `src/windows` on Linux: `mise exec -- cargo clippy --locked --all-targets --target TARGET` with `x86_64-unknown-freebsd`, `aarch64-apple-darwin` and `x86_64-pc-windows-gnu`, each after `mise exec -- rustup target add TARGET`.
+- Do not run `metastore restore` or `install-hooks` in this repository or a real folder, only in a temporary one.
+- Do not run `tests/native/freebsd.sh` or `freebsd_labels.sh`, nor create `/.metastore-test-guest`, which allows them: they format disks and change the system.
+- Do not commit or post what is private to the user, such as names, e-mail addresses and folders. Everybody can read it.
 
-Easy to forget:
+## Ask first
 
-- A test goes into `tests/commands.rs`, which runs on every Unix. `tests/linux.rs` is only for what other systems lack. Windows has its own in `src/windows/tests.rs`.
-- `root.sh` runs on every Unix, so it cannot use options that only GNU tools have.
-- What shared code calls in `native`, `rules`, `flag_bits` or `xattrs` must exist in `src/linux`, `src/bsd` and `src/windows`. `src/lib.rs` picks one.
-- A change of the format also changes `examples` and the tables in `docs/snapshot-format.md`.
-- When users notice a change, update `docs/manual.md`, and `README.md` only if a newcomer needs it. Keep that one short. A surprise or known open point belongs in `DEVELOPMENT.md`, building and testing in `CONTRIBUTING.md`. Do not add other guides.
+- Before each merge, tag, release or comment on GitHub.
+- Before anything that needs `sudo`. The person or CI can run `tests/native/root.sh`.
 
-## What one file does not show
+No need to ask: a request for a change includes a branch, commits and a pull request, and `tests/native/linux_guest.sh` runs in a virtual machine.
 
-- `diff` and `restore` are the same code, `src/commands/restore.rs`. `plan.rs` returns the `Effect`s that are needed. `execution.rs` applies them, or `difference.rs` prints them. Never compare anything a second time for `diff`.
-- In an `Entry`, a missing value means that nobody knows it. In a `Line`, its JSON, it means that the file has none, unless `unknown` names it. Mixing them up makes `restore` remove things.
-- `save` merges what it sees with the old snapshot (`reconcile` in `src/commands/tree.rs`), to keep what this system cannot hold.
-- `Entries` are in a temporary file because a tree can be huge. Load one at a time.
-- Reach objects through `Binding` and open handles, not by path: a path can follow a link that somebody just made.
-- Permissions have a neutral form (`policy.rs`), its JSON (`perms.rs`) and the bits of each system (`permissions.rs`, `ordered.rs`). `translation.rs` simplifies a list, `foreign.rs` converts between Unix and Windows.
+## What to read
 
-## Code and words
+Names in bold are sections of `DEVELOPMENT.md`. Read only those that fit your task. `grep -n '^#' DEVELOPMENT.md` shows where each starts.
 
-- The library never prints. Tell the user something with `notice!` or `Summary`, as `error: PATH: PROPERTY: REASON` if it was not done and else as `warning: …`. Print nothing if all went well. If this system cannot hold a value, return `Unsupported`, which is no failure.
-- Comments say why, for somebody who never saw the old code. Mark a known limit: `shortcut: <the limit>, <when to change it>`.
-- Write everything in short, plain sentences. The repository is public: no private details.
-- Do not add code for older snapshots.
-- A commit holds one change with its tests and docs, and its title is a [Conventional Commit](CONTRIBUTING.md#commits-and-versions), such as `fix(freebsd): turn NFSv4 access lists back into a mode`. The body says why. Mark what breaks for users with `!`.
+- Before any change: **Code**
+- If your change touches it: **Windows**, and the part of **Surprises** with that name
+- If you change a workflow or add a file that only some systems use: **CI**
+- Before you merge or release: **CI**, **Releasing**
+- Before you change a version of a library, tool or system: **Updates**
+- Before you report a problem: **Surprises**, **Waiting**, and the file `SECURITY.md`. Name the input or situation, and the wrong result.
+- Before you suggest something: **Waiting**, **Not planned**
+- Before you ask a person to try something: **Untested**
 
-## Before you report or suggest something
+If a guide and the code disagree, follow the code and tell the user. Code that breaks a hard rule is a bug.
 
-Give a concrete case: this input or situation leads to that wrong result. Do not report what "Behaviour that surprises", "To tidy later" or "Not done yet" already say.
+## Steps
 
-Decided against, unless something changed: NetBSD, ReiserFS, a `migrate` command, checksums in the snapshot, a helper for merge conflicts, a faster build only for tests (it made CI slower), and saving hard links, device numbers, resource forks, macOS quarantine, EVM or fs-verity.
+1. Make the smallest change that solves the whole problem. Do not change, rename or reformat anything that the task does not need. Prefer a good default or a word in the snapshot's first line to a new option.
+2. For a bug, write a test and see it fail without the fix.
+3. Test as you go. Outside Linux, add ` -- --test-threads=1` at the end of these:
+   - `mise run test -- --test commands NAME` runs the tests in `tests/commands.rs` with NAME in their name
+   - `mise run test -- --lib perms::` runs the unit tests of `src/perms.rs`
+4. If you changed `src/bsd` or `src/windows`, lint it on Linux: `mise exec -- cargo clippy --locked --all-targets --target TARGET`, with `x86_64-unknown-freebsd`, `aarch64-apple-darwin` and `x86_64-pc-windows-gnu`. Each needs `mise exec -- rustup target add TARGET` once.
+5. Go through **Checklist** and **Commits**.
+6. At the end, run `mise exec -- cargo fmt`, then `mise run check`, which takes about four minutes. For a shell script also run `mise run shellcheck`, for a workflow `mise run arbitre`.
+7. Report what is untested. Only CI runs the tests of macOS, the BSDs and Windows.

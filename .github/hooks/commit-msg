@@ -1,8 +1,8 @@
 #!/bin/sh
-# Check the title of a commit, as a Git hook and in CI. CONTRIBUTING.md explains it.
+# Check the title of a commit, as a Git hook and in CI. DEVELOPMENT.md explains it.
 title=$(sed -n '/^#/d; /./{p;q;}' "$1")
 fail() {
-    printf '%s\n  %s\nSee "Commits and versions" in CONTRIBUTING.md.\n' "$1" "$title" >&2
+    printf '%s\n  %s\nSee "Commits" in DEVELOPMENT.md.\n' "$1" "$title" >&2
     exit 1
 }
 case $title in
