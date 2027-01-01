@@ -14,7 +14,7 @@ body:
     attributes:
       label: Your system, filesystem and version of metastore
       description: "`metastore --version` shows the version."
-      placeholder: Debian 13, ext4, metastore 0.2.0
+      placeholder: Debian 13, ext4, metastore 0.3.0
     validations:
       required: true
   - type: textarea
