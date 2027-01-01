@@ -230,8 +230,8 @@ release notes say so.
   indexed" of each file are saved, and its owner if the `fields` name
   `windows_owner`.
 - Audit rules, which say what Windows logs, are only saved and restored for an
-  administrator. Otherwise the recorded ones stay in the snapshot, and `restore`
-  reports that it could not restore them.
+  administrator. Otherwise the recorded ones stay in the snapshot, and `diff` and
+  `restore` report that they could not compare or restore them.
 - A list that has a rule with a condition cannot be saved. `save` names the file and
   goes on, and `restore` leaves its list alone.
 - If a folder's rules change, everything below it that inherits them changes too,
