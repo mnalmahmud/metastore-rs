@@ -241,7 +241,8 @@ impl Metastore {
     /// updated or added.
     ///
     /// The tree is not changed. What cannot be read is marked `unknown` in the
-    /// snapshot, and a message says so.
+    /// snapshot, and a message says so. A recorded path that is gone is removed from
+    /// it, but never the last one of [`Settings::paths`]: that is an error.
     ///
     /// # Errors
     ///
@@ -251,7 +252,8 @@ impl Metastore {
     pub fn save(&self, paths: &[PathBuf]) -> std::result::Result<Outcome, Error> {
         self.call(|kind| commands::save(self, paths, kind))
     }
-    /// Read the snapshot, which is checked to its end first.
+    /// Read the snapshot, which is checked to its end first. Lines that its own
+    /// [`Settings::paths`] or [`Settings::ignore`] leave out are skipped with a warning.
     ///
     /// # Errors
     ///
@@ -281,7 +283,8 @@ impl Metastore {
     /// Look at the tree as it is now, without reading or writing a snapshot file.
     ///
     /// Everything below the paths is included, also what Git does not track. Without
-    /// paths, that is the whole tree.
+    /// paths, that is the whole tree. A warning names each path that is never recorded,
+    /// such as the snapshot itself.
     ///
     /// # Errors
     ///

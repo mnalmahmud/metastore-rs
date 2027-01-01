@@ -55,7 +55,7 @@ Commits follow [Conventional Commits](https://www.conventionalcommits.org/en/v1.
 
 ### Snapshot
 
-- Taking a name off `fields` drops its values at the next `save`, which says on how many lines.
+- Taking a name off `fields` drops its values at the next `save`, which says on how many lines. Lines that `paths` or `ignore` leave out are dropped too. `diff` and `restore` only skip them.
 - Only the folder of the snapshot decides where its lock is, so that everybody uses the same one. With `GIT_DIR` outside the worktree, `.metadata.lock` therefore lands beside the snapshot and stays there.
 - `gix-ignore` reads the ignore files. With `core.ignoreCase` on, it differs from Git for brackets with one case only, such as `[A]`, or a range that runs backwards. `[Bb]in/` works as in Git.
 

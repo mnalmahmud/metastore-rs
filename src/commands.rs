@@ -123,8 +123,30 @@ fn absent(m: &Metastore, kind: &mut Option<ErrorKind>) -> Box<dyn std::error::Er
 }
 /// Only wrong contents make a snapshot invalid.
 fn load(data: &File, kind: &mut Option<ErrorKind>) -> Result<(Header, Entries)> {
-    parse(BufReader::new(data))
-        .inspect_err(|err| *kind = err.is::<InvalidRecord>().then_some(ErrorKind::Invalid))
+    let (header, entries) = parse(BufReader::new(data))
+        .inspect_err(|err| *kind = err.is::<InvalidRecord>().then_some(ErrorKind::Invalid))?;
+    if entries.left_out != 0 {
+        let lines = crate::report::entries(entries.left_out);
+        let text = format_args!("{lines} of the snapshot left out, see its `paths` and `ignore`");
+        warn(None, text);
+    }
+    Ok((header, entries))
+}
+/// Read what was just written, which has to be complete.
+fn read_back(mut data: &File) -> Result<(Header, Entries)> {
+    data.rewind()?;
+    let (header, entries) = parse(BufReader::new(data))?;
+    if entries.left_out != 0 {
+        return Err("the new snapshot leaves out its own lines".into());
+    }
+    Ok((header, entries))
+}
+/// Whether nothing has this name any more.
+fn gone(err: &io::Error) -> bool {
+    matches!(
+        err.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+    )
 }
 fn note_misread(entries: &Entries) {
     for e in entries.misread() {
@@ -203,13 +225,14 @@ fn check_snapshot(index: &GitIndex, dest: &Destination) -> Result<()> {
 }
 /// `kind` is what an error means, if that is known here.
 pub fn save(m: &Metastore, paths: &[PathBuf], kind: &mut Option<ErrorKind>) -> Result<Outcome> {
+    // A wrong path must not leave a lock behind.
+    let roots = roots(paths, kind)?;
     let (dir, dest) = open(m, true, false)?;
     let first = dest.original.is_none();
     let (mut h, old) = match &dest.original {
         Some(data) => load(data, kind)?,
         None => (Header::new(false), Entries::new()),
     };
-    let roots = roots(paths, kind)?;
     let scope = if roots.is_empty() {
         h.paths.clone()
     } else if first {
@@ -246,13 +269,16 @@ pub fn scan(m: &Metastore, paths: &[PathBuf], kind: &mut Option<ErrorKind>) -> R
     tree.check_conflicts(&scope, Conflict::Mention)?;
     let fields = h.fields();
     let captured = tree.capture(fields, &scope, &Entries::new(), false)?;
+    for root in scope.iter().filter(|root| !captured.covers(root)) {
+        let reason = "left out, it belongs to Git or Metastore, or is no normal file";
+        warn(Some(root), reason);
+    }
     settle(&mut h, fields, Fields::usual(false), &captured)?;
     // It has to mean the same as if it came from a file.
     let mut data = tempfile::tempfile()?;
     write(&h, h.fields, &captured, &mut data)?;
     drop(captured);
-    data.rewind()?;
-    let (h, entries) = parse(BufReader::new(&data))?;
+    let (h, entries) = read_back(&data)?;
     Ok(Snapshot::new(m, tree.cwd, h, entries, true))
 }
 /// Say what differs, or also restore it. Then `found` only hears of changes.
@@ -309,6 +335,18 @@ fn publish(
     let first = h.fields.is_empty();
     let changed = reconcile(&old, &mut captured, tree, scope, fields, first)?;
     for root in scope.iter().filter(|root| !captured.covers(root)) {
+        if old.covers(root)
+            && let Err(err) = Object::inspect(&tree.root, root)
+            && gone(&err)
+        {
+            h.paths.retain(|p| p != root);
+            // Then a disk may be missing, and the snapshot would be empty.
+            if h.paths.is_empty() {
+                return Err(format!("{}: {err}", display(root)).into());
+            }
+            warn(Some(root), "no longer there, removed from the snapshot");
+            continue;
+        }
         let reason = "not saved, it is ignored, unknown to Git or on another filesystem";
         warn(Some(root), reason);
     }
@@ -318,10 +356,11 @@ fn publish(
         if first {
             fields.mark_gaps(&mut e);
         }
-        if captured.fits(&e) {
+        if captured.fits(&e) && below(&h.paths, e.path.bytes()) {
             captured.keep_misread(e);
         }
     }
+    let changed = changed + old.left_out;
     drop(old);
     if first {
         let usual = Fields::usual(h.git);
@@ -332,8 +371,7 @@ fn publish(
     let mut data = tempfile::tempfile()?;
     write(&h, h.fields, &captured, &mut data)?;
     drop(captured);
-    data.rewind()?;
-    parse(BufReader::new(&data))?;
+    read_back(&data)?;
     tree.check_selection()?;
     tree.dest.publish(&data, private)?;
     Ok(Outcome { entries, changed })

@@ -80,6 +80,77 @@ fn roots_are_sorted_and_overlap_by_component() {
     assert_eq!(paths(&t), ["d", "d/file", "d-extra"]);
 }
 #[test]
+fn what_the_first_line_now_leaves_out_is_dropped() {
+    for (change, kept) in [
+        (r#","ignore":["*.log","d/"]}"#, &[".", "item"][..]),
+        (r#","paths":["item"]}"#, &["item"]),
+    ] {
+        let t = Tree::new();
+        fs::create_dir(t.path("d")).unwrap();
+        for name in ["b.log", "d/file"] {
+            t.file(name, 0o600);
+        }
+        t.run(0, &["save"]);
+        let text = t.snapshot().replacen('}', change, 1);
+        write(&t, ".metadata", &text);
+        t.chmod("b.log", 0o644);
+        // Reading never changes the snapshot, and says what it skips.
+        for command in ["diff", "restore", "dump"] {
+            let out = stderr(&t.run(0, &[command]));
+            assert!(out.contains("left out"), "{command}: {out}");
+        }
+        assert_eq!(t.mode("b.log"), 0o644);
+        assert_eq!(t.snapshot(), text);
+        assert!(stderr(&t.run(0, &["save"])).contains("left out"));
+        assert_eq!(paths(&t), kept);
+        assert_eq!(stderr(&t.run(0, &["save"])), "");
+    }
+}
+#[test]
+fn a_saved_path_that_is_gone_does_not_stop_save() {
+    let t = Tree::new();
+    fs::create_dir(t.path("d")).unwrap();
+    t.file("d/file", 0o600);
+    t.run(0, &["save", "item", "d"]);
+    fs::remove_dir_all(t.path("d")).unwrap();
+    let out = stderr(&t.run(0, &["save"]));
+    assert!(out.contains("d: "), "{out}");
+    assert_eq!(rows(&t)[0]["paths"], json!(["item"]));
+    assert_eq!(paths(&t), ["item"]);
+    assert_eq!(stderr(&t.run(0, &["save"])), "");
+    // Without the last one nothing would be left, as if a disk was missing.
+    let before = t.snapshot();
+    fs::remove_file(t.path("item")).unwrap();
+    t.run(1, &["save"]);
+    t.run(1, &["save", "item"]);
+    assert_eq!(t.snapshot(), before);
+
+    let t = Tree::new();
+    t.file("other", 0o600);
+    t.run(0, &["save"]);
+    fs::remove_file(t.path("other")).unwrap();
+    t.run(1, &["save", "other", "typo"]);
+    t.run(0, &["save", "other"]);
+    assert_eq!(rows(&t)[0]["paths"], Value::Null);
+    assert_eq!(paths(&t), [".", "item"]);
+}
+#[test]
+fn dump_says_what_it_leaves_out() {
+    let t = Tree::git();
+    t.run(0, &["save"]);
+    for name in [".metadata", ".git"] {
+        let out = stderr(&t.run(0, &["dump", "item", name]));
+        assert!(out.contains(&format!("{name}: left out")), "{out}");
+    }
+    assert_eq!(stderr(&t.run(0, &["dump", "item"])), "");
+}
+#[test]
+fn a_wrong_path_leaves_no_lock() {
+    let t = Tree::new();
+    t.run(2, &["save", "../out"]);
+    assert!(!t.path(".metadata.lock").exists());
+}
+#[test]
 fn saving_a_path_keeps_the_rest() {
     let t = Tree::new();
     fs::create_dir(t.path("d")).unwrap();
@@ -1590,7 +1661,8 @@ fn negation_requires_reachable_parents_even_with_explicit_roots() {
         format!("{header}\n{{\"path\":\"private/child\",\"type\":\"file\"}}\n"),
     )
     .unwrap();
-    assert!(t.run(2, &["dump"]).stdout.is_empty());
+    let out = t.run(0, &["dump"]);
+    assert_eq!(String::from_utf8_lossy(&out.stdout).lines().count(), 1);
 }
 #[test]
 fn blocked_parent_does_not_stop_unrelated_restoration() {

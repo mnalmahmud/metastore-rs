@@ -28,6 +28,8 @@ pub struct Entries {
     misread: Vec<Entry>,
     /// The folders above, if these are only some of the entries.
     above: Vec<Entry>,
+    /// How many lines the first one leaves out.
+    pub left_out: usize,
     data: Mutex<Spool>,
 }
 struct Spool {
@@ -45,6 +47,7 @@ impl Entries {
             index: Default::default(),
             misread: vec![],
             above: vec![],
+            left_out: 0,
             data: Mutex::new(Spool {
                 file: spooled_tempfile(limit),
                 end: 0,

@@ -210,17 +210,19 @@ pub fn parse(mut input: impl BufRead) -> Result<(Header, Entries)> {
             let (p, raw) = (e.path.path(), e.path.bytes());
             // Patterns cannot be used on a misread name, and it is only kept.
             if misread(raw) {
-                if !below(&header.paths, raw) {
-                    return Err(OUTSIDE.into());
+                if below(&header.paths, raw) {
+                    entries.keep_misread(e);
+                } else {
+                    entries.left_out += 1;
                 }
-                entries.keep_misread(e);
                 continue;
             }
-            if !in_scope(&header.paths, p) {
-                return Err(OUTSIDE.into());
-            }
-            if crate::selection::ignored(&excludes, p, e.kind == Kind::Dir) {
-                return Err(format!("{} matches ignore", display(p)).into());
+            // Somebody can change the first line without removing the others.
+            if !in_scope(&header.paths, p)
+                || crate::selection::ignored(&excludes, p, e.kind == Kind::Dir)
+            {
+                entries.left_out += 1;
+                continue;
             }
             if entries.contains_key(p) {
                 return Err(format!("{} has a line already", display(p)).into());
@@ -266,7 +268,6 @@ pub fn parse(mut input: impl BufRead) -> Result<(Header, Entries)> {
     Ok((header, entries))
 }
 const NO_DIR: &str = "has files in it but is not a dir";
-const OUTSIDE: &str = "this is not in paths";
 // Charge escaped JSON bytes as they are emitted. The newline is outside
 // the record limit. The new snapshot stays private until all of it was read
 // back.
@@ -421,8 +422,10 @@ mod tests {
                 vec![file("a/b"), file("a")],
                 "a: has files in it but is not a dir",
             ),
-            (vec![file("c")], "line 2: this is not in paths"),
-            (vec![file("a/x.o")], "line 2: a/x.o matches ignore"),
+            (
+                vec![file("c"), file("a/x.o"), "{}".into()],
+                "line 4: missing field `path`",
+            ),
             (
                 vec![file("a"), "<<<<<<< HEAD".into()],
                 "line 3: a merge conflict, choose the lines to keep",

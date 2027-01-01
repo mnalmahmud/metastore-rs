@@ -183,6 +183,7 @@ impl Tree {
         }
         let glance = matches!(walk, Walk::Glance(_));
         let closed = std::cell::RefCell::new(HashSet::new());
+        let root = p;
         let history = match walk {
             Walk::Save(old) => Some(old),
             _ => None,
@@ -229,6 +230,10 @@ impl Tree {
                             && (self.index.tracked(p)
                                 || history.is_some_and(|old| old.directory(p))) =>
                     {
+                        return Ok(None);
+                    }
+                    // A recorded path of its own can be deleted like any other.
+                    Err(e) if gone(&e) && p == root && history.is_some_and(|old| old.covers(p)) => {
                         return Ok(None);
                     }
                     Err(e) => return Err(format!("{}: {e}", display(p)).into()),

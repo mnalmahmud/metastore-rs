@@ -90,7 +90,8 @@ commands exit 1 if something failed, or 2 if the snapshot or the command line is
 - **Only some paths.** `metastore restore etc/ssh` restores that path and
   everything below it. `diff` takes paths too. A path that is not in the snapshot
   is an error. `metastore save etc/ssh` updates or adds that path and keeps the
-  rest. To start over, delete the snapshot.
+  rest. If a saved path is gone, `save` removes it from the snapshot and says so,
+  unless nothing else is left. To start over, delete the snapshot.
 - **For scripts.** `metastore diff --json` prints one object for each
   [difference](#json), and `metastore diff -q` only sets the exit code.
 - **More or less in the snapshot.** The first line of `.metadata` says what is
