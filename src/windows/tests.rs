@@ -34,6 +34,11 @@ fn icacls(path: &Path, args: &[&str]) -> Result<()> {
     assert!(out.status.success(), "icacls: {out:?}");
     Ok(())
 }
+/// Whether this user may ask for a right that ordinary accounts do not have.
+fn may(right: &str) -> Result<bool> {
+    let rights = Command::new("whoami").arg("/priv").output()?.stdout;
+    Ok(String::from_utf8_lossy(&rights).contains(right))
+}
 fn publish(p: &Path, text: &str, private: bool) -> Result<Publication> {
     let mut data = tempfile::tempfile()?;
     data.write_all(text.as_bytes())?;
@@ -745,8 +750,7 @@ fn owners_are_restored_if_the_header_names_them() -> Result<()> {
         (found[0].property, &found[0].now),
         (Property::WindowsOwner, &Some(me))
     );
-    let rights = Command::new("whoami").arg("/priv").output()?.stdout;
-    if String::from_utf8_lossy(&rights).contains("SeRestorePrivilege") {
+    if may("SeRestorePrivilege")? {
         t.restore()?;
         assert_eq!(owner()?.as_str(), "S-1-5-32-546");
         assert_eq!(t.diff()?, []);
@@ -799,9 +803,39 @@ fn a_file_that_stands_for_a_link_stays_a_link() -> Result<()> {
 }
 
 #[test]
+fn audit_rules_that_nobody_may_see_stay_recorded() -> Result<()> {
+    if may("SeSecurityPrivilege")? {
+        return Ok(());
+    }
+    let t = Tree::new()?;
+    let rule = json!({"who":"everyone","log":["delete"],"on":["failure"]});
+    t.record(&[
+        json!({"path":"Sub","type":"dir"}),
+        json!({"path":"Sub/item","type":"file","windows_perms":[rule, "inherit"]}),
+    ])?;
+    let recorded = |when: &str| -> Result<()> {
+        let item = t.entry("Sub/item")?;
+        let rules = item["windows_perms"].as_array().ok_or("no list")?;
+        assert!(rules.contains(&rule), "{when}: {rules:?}");
+        Ok(())
+    };
+    t.save()?;
+    recorded("after save")?;
+    assert_eq!(t.diff()?, []);
+
+    // The access rules of the same file are still restored.
+    icacls(&t.path("Sub/item"), &["/grant", "*S-1-1-0:F"])?;
+    let read = t.metastore().read()?;
+    let err = read.restore(&[], &Default::default()).unwrap_err();
+    assert_eq!(err.kind(), crate::ErrorKind::Incomplete);
+    assert!(!shown(&t.path("Sub/item"))?.contains("Everyone"));
+    t.save()?;
+    recorded("after restore")
+}
+
+#[test]
 fn audit_rules_are_restored_and_integrity_labels_stay() -> Result<()> {
-    let rights = Command::new("whoami").arg("/priv").output()?.stdout;
-    if !String::from_utf8_lossy(&rights).contains("SeSecurityPrivilege") {
+    if !may("SeSecurityPrivilege")? {
         return Ok(());
     }
     let t = Tree::new()?;

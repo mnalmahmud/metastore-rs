@@ -1,0 +1,56 @@
+name: Try
+on:
+  push:
+    branches: [test/windows-ordinary-user]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run tests as an ordinary user
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $tests = cargo test --locked --release --no-run --lib --test windows --message-format json |
+            ConvertFrom-Json | Where-Object { $_.profile.test -and $_.executable } | ForEach-Object executable
+          if ($tests.Count -ne 2) { throw "expected two test programs: $tests" }
+          $password = ConvertTo-SecureString "aA1!$(New-Guid)" -AsPlainText -Force
+          New-LocalUser tester -Password $password
+          Add-LocalGroupMember Users tester
+          icacls $pwd /grant 'tester:(OI)(CI)RX' /Q
+          mkdir C:\tester
+          @'
+          if ((whoami /groups) -match 'S-1-5-32-544') { 'this is an administrator'; exit 1 }
+          whoami /priv
+          $env:USERPROFILE = $env:HOME = [Environment]::GetFolderPath('UserProfile')
+          $env:TMP = $env:TEMP = [Environment]::GetFolderPath('LocalApplicationData') + '\Temp'
+          "folder for tests: $env:TMP"
+          $failed = 0
+          foreach ($test in $args) {
+            & $test --include-ignored --test-threads=1
+            if ($LASTEXITCODE) { $failed = 1 }
+          }
+          exit $failed
+          '@ > C:\tester\run.ps1
+          $run = @{
+            FilePath = 'pwsh'
+            ArgumentList = @('-NoProfile', '-File', 'C:\tester\run.ps1') + $tests
+            Credential = [pscredential]::new('tester', $password)
+            LoadUserProfile = $true
+            WorkingDirectory = 'C:\tester'
+            RedirectStandardOutput = 'C:\tester\out'
+            RedirectStandardError = 'C:\tester\err'
+            PassThru = $true
+          }
+          $process = Start-Process @run
+          $null = $process.Handle # or the exit code gets lost
+          $process.WaitForExit()
+          Get-Content C:\tester\out, C:\tester\err
+          "exit code: $($process.ExitCode)"
+          exit $process.ExitCode
