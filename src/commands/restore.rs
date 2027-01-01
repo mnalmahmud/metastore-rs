@@ -6,6 +6,7 @@ use super::{
     *,
 };
 use crate::{
+    difference::Property,
     effect::Effect,
     entry::{Entry, Kind},
     execution::Execution,
@@ -135,21 +136,36 @@ pub(super) fn restore(
                 Comparison::Present(id) => run.execute(p, id)?,
                 Comparison::Missing => {
                     run.outcome.changed += 1;
-                    (run.found)(Difference::kinds(p, "missing", entries.kind(p), None))?
+                    (run.found)(Difference::kinds(
+                        p,
+                        Property::Missing,
+                        entries.kind(p),
+                        None,
+                    ))?
                 }
                 Comparison::Other(live) => {
                     run.outcome.changed += 1;
                     let recorded = entries.kind(p);
-                    (run.found)(Difference::kinds(p, "type", recorded, Some(live)))?
+                    (run.found)(Difference::kinds(p, Property::Type, recorded, Some(live)))?
                 }
             }
         }
         for p in extra {
             run.outcome.changed += 1;
-            (run.found)(Difference::kinds(&p, "extra", None, Some(Kind::Dir)))?;
+            (run.found)(Difference::kinds(
+                &p,
+                Property::Extra,
+                None,
+                Some(Kind::Dir),
+            ))?;
         }
         for (p, kind) in unrecorded {
-            (run.found)(Difference::kinds(&p, "unrecorded", None, Some(kind)))?;
+            (run.found)(Difference::kinds(
+                &p,
+                Property::Unrecorded,
+                None,
+                Some(kind),
+            ))?;
         }
     }
     let message = match (run.failures.count(), run.outcome.entries) {

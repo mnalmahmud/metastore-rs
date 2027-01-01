@@ -1,6 +1,6 @@
 //! Differences as a person reads them, in the style of `git diff`.
 #![forbid(unsafe_code)]
-use crate::{Difference, snapshot::display};
+use crate::{Difference, Property, snapshot::display};
 use anstyle::{AnsiColor, Style};
 use serde_json::Value;
 use std::io::{self, Write};
@@ -90,7 +90,7 @@ impl<W: Write> Report<W> {
             *text += &format!("{style}{}{style:#}\n", line.trim_end());
         };
         let (Some(saved), Some(now)) = (&row.saved, &row.now) else {
-            return line('+', row.property, "unknown");
+            return line('+', row.property.as_str(), "unknown");
         };
         let (old, new) = if self.reverse {
             (now, saved)
@@ -107,11 +107,19 @@ impl<W: Write> Report<W> {
         }
         let name = row.name.as_deref().unwrap_or_default();
         if let (Value::Bool(was), Value::Bool(_)) = (old, new) {
-            return line(if *was { '-' } else { '+' }, row.property, name);
+            let sign = if *was { '-' } else { '+' };
+            return line(sign, row.property.as_str(), name);
         }
         // Attributes have names of their own, which say what they are.
-        let shown = if name.is_empty() { row.property } else { name };
-        let (old, new) = if matches!(row.property, "perms" | "default" | "windows_perms") {
+        let shown = if name.is_empty() {
+            row.property.as_str()
+        } else {
+            name
+        };
+        let (old, new) = if matches!(
+            row.property,
+            Property::Perms | Property::Default | Property::WindowsPerms
+        ) {
             changed(rules(old), rules(new))
         } else {
             let one = |v: &Value| Vec::from_iter((!v.is_null()).then(|| v.clone()));
@@ -136,10 +144,10 @@ impl<W: Write> Report<W> {
             line('+', shown, &value);
         }
     }
-    fn value(&self, property: &str, value: &Value, full: bool) -> String {
+    fn value(&self, property: Property, value: &Value, full: bool) -> String {
         let text = match value {
             // Only here can a value hold anything, so show where it ends.
-            Value::String(_) if property == "xattrs" => value.to_string(),
+            Value::String(_) if property == Property::Xattrs => value.to_string(),
             Value::Array(_) => account(value, full),
             Value::Object(_) => rule(value, full),
             _ => word(value),
@@ -219,7 +227,7 @@ fn rule(value: &Value, full: bool) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
-    fn row(path: &str, property: &'static str, name: &str, saved: Value, now: Value) -> Difference {
+    fn row(path: &str, property: Property, name: &str, saved: Value, now: Value) -> Difference {
         Difference {
             path: path.into(),
             property,
@@ -245,7 +253,7 @@ mod tests {
     #[test]
     fn accounts_in_a_list_show_their_numbers_if_needed() {
         let list = |id| json!([{"user":["bob",id],"allow":"r--"}, "rw-------"]);
-        let rows = |now| vec![row("a", "perms", "", list(1000), now)];
+        let rows = |now| vec![row("a", Property::Perms, "", list(1000), now)];
         // Both are bob, so only the number says what changed.
         let text = shown(rows(list(1001)), |_| ());
         assert!(text.contains("+perms        user bob (1001) r--"), "{text}");
@@ -256,7 +264,7 @@ mod tests {
     }
     #[test]
     fn neighbours_share_equal_changes() {
-        let mode = |path, now| row(path, "perms", "", json!("rw-r--r--"), json!(now));
+        let mode = |path, now| row(path, Property::Perms, "", json!("rw-r--r--"), json!(now));
         let rows = [
             mode("a", "rw-rw-r--"),
             mode("b\n", "rw-rw-r--"),
@@ -291,7 +299,7 @@ d
             ("abc", "adc", &["-b", "+d"]),
             ("ba", "ab", &["-b", "-a", "+a", "+b"]),
         ] {
-            let rows = vec![row("f", "perms", "", list(saved), list(now))];
+            let rows = vec![row("f", Property::Perms, "", list(saved), list(now))];
             let text = shown(rows, |_| ());
             let line = |s: &&str| format!("{}perms        user {} r--", &s[..1], &s[1..]);
             let expected: Vec<_> = expected.iter().map(line).collect();
@@ -302,12 +310,12 @@ d
     fn every_kind_of_change_is_readable() {
         let user = |name, allow| json!({"user":[name, 5],"allow":allow});
         let rows = vec![
-            row("a", "owner", "", json!(7), json!(["bob", 5])),
+            row("a", Property::Owner, "", json!(7), json!(["bob", 5])),
             // The same name can stand for two numbers.
-            row("a", "group", "", json!(["x", 6]), json!(["x", 5])),
+            row("a", Property::Group, "", json!(["x", 6]), json!(["x", 5])),
             row(
                 "a",
-                "perms",
+                Property::Perms,
                 "",
                 json!([
                     {"who":"owner","deny":["read","exec"],"inherit":["file"],"inherited":true},
@@ -318,31 +326,43 @@ d
             ),
             row(
                 "a",
-                "default",
+                Property::Default,
                 "",
                 json!([user("bob", "r--"), {"limit":"r--"}, "rwxr-xr-x"]),
                 json!("rwxr-xr-x"),
             ),
-            row("a", "xattrs", "user.x", json!("é".repeat(99)), json!(null)),
-            row("a", "xattrs", "user.y", json!(null), json!("1")),
-            row("a", "flags", "nodump", json!(false), json!(true)),
-            row("a", "flags", "append", json!(true), json!(false)),
-            row("a", "caps", "", json!({"permitted":["kill"]}), json!(null)),
             row(
                 "a",
-                "time",
+                Property::Xattrs,
+                "user.x",
+                json!("é".repeat(99)),
+                json!(null),
+            ),
+            row("a", Property::Xattrs, "user.y", json!(null), json!("1")),
+            row("a", Property::Flags, "nodump", json!(false), json!(true)),
+            row("a", Property::Flags, "append", json!(true), json!(false)),
+            row(
+                "a",
+                Property::Caps,
+                "",
+                json!({"permitted":["kill"]}),
+                json!(null),
+            ),
+            row(
+                "a",
+                Property::Time,
                 "",
                 json!("1970-01-01T00:00:00.5Z"),
                 json!("2000-02-29T00:00:00Z"),
             ),
-            row("b", "missing", "", json!("dir"), json!(null)),
-            row("c", "missing", "", json!("file"), json!(null)),
-            row("d", "type", "", json!("dir"), json!("file")),
-            row("e", "unrecorded", "", json!(null), json!("dir")),
+            row("b", Property::Missing, "", json!("dir"), json!(null)),
+            row("c", Property::Missing, "", json!("file"), json!(null)),
+            row("d", Property::Type, "", json!("dir"), json!("file")),
+            row("e", Property::Unrecorded, "", json!(null), json!("dir")),
             Difference {
                 saved: None,
                 now: None,
-                ..row("f", "perms", "", json!(null), json!(null))
+                ..row("f", Property::Perms, "", json!(null), json!(null))
             },
         ];
         let long = "é".repeat(59);

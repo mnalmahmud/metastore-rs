@@ -2,7 +2,7 @@
 #![cfg(unix)]
 mod common;
 use common::Tree;
-use metastore::{ErrorKind, Interrupts, Level, Message, Metastore, Restore};
+use metastore::{ErrorKind, Interrupts, Level, Message, Metastore, Property, Restore};
 use serde_json::json;
 use std::{
     sync::{Arc, Mutex},
@@ -46,6 +46,7 @@ fn library_works_on_any_directory_and_reports_to_its_caller() {
     .unwrap();
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].path.to_str(), Some("item"));
+    assert_eq!(found[0].property, Property::Perms);
     assert_eq!(found[0].now, Some(json!("rw-r--r--")));
     // An error of the caller stops the command.
     t.file("other", 0o600);

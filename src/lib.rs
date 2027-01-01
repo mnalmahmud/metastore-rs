@@ -99,7 +99,7 @@ use std::{
     sync::Arc,
 };
 
-pub use difference::Difference;
+pub use difference::{Difference, Property};
 pub use report::{Level, Message};
 pub use show::Report;
 pub use signals::Interrupts;

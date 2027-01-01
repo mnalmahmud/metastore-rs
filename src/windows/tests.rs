@@ -3,7 +3,7 @@ use super::{
     rules::{self, Acl},
 };
 use crate::{
-    Difference, Metastore, Result,
+    Difference, Metastore, Property, Result,
     accounts::SystemAccounts,
     binding::Evidence,
     entry::Kind,
@@ -218,7 +218,7 @@ impl Tree {
         self.metastore().diff(&[], Default::default(), |d| {
             println!("{d:?}");
             // Most of these snapshots only record what they test.
-            if d.property != "unrecorded" {
+            if d.property != Property::Unrecorded {
                 out.push(d);
             }
             Ok(())
@@ -295,7 +295,7 @@ fn rules_are_recorded_and_compared() -> Result<()> {
     assert!(
         paths
             .iter()
-            .all(|(_, property)| *property == "windows_perms")
+            .all(|(_, property)| *property == Property::WindowsPerms)
     );
     t.save()?;
     assert_eq!(t.diff()?, []);
@@ -323,7 +323,7 @@ fn rules_are_recorded_and_compared() -> Result<()> {
 
     icacls(&t.path("Sub/item"), &["/inheritance:d"])?;
     let changed = t.diff()?;
-    assert!(changed.iter().any(|d| d.property == "windows_perms"));
+    assert!(changed.iter().any(|d| d.property == Property::WindowsPerms));
     t.save()?;
     let item = t.entry("Sub/item")?;
     let rules = item["windows_perms"].as_array().ok_or("no list")?;
@@ -739,7 +739,7 @@ fn owners_are_restored_if_the_header_names_them() -> Result<()> {
     assert_eq!(found.len(), 1);
     assert_eq!(
         (found[0].property, &found[0].now),
-        ("windows_owner", &Some(me))
+        (Property::WindowsOwner, &Some(me))
     );
     let rights = Command::new("whoami").arg("/priv").output()?.stdout;
     if String::from_utf8_lossy(&rights).contains("SeRestorePrivilege") {
@@ -869,7 +869,7 @@ fn audit_rules_are_restored_and_integrity_labels_stay() -> Result<()> {
     icacls(&t.path("Sub/new/closed"), &only)?;
     let found = t.diff()?;
     let found: Vec<_> = found.iter().map(|d| (&d.path, d.property)).collect();
-    let perms = "windows_perms";
+    let perms = Property::WindowsPerms;
     assert_eq!(found, [(&"Sub".into(), perms), (&"Sub/item".into(), perms)]);
     t.restore()?;
     assert_eq!([acl(&folder, "")?, acl(&item, "")?], before);

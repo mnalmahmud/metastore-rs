@@ -15,7 +15,79 @@ use crate::{
 };
 use serde::{Serialize, Serializer};
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
+use std::{
+    fmt,
+    path::{Path, PathBuf},
+};
+
+/// What about a path differs. It is shown and serialized under its name in the
+/// snapshot, such as `windows_perms`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Property {
+    /// Who may do what.
+    Perms,
+    /// What new files in a folder get.
+    Default,
+    /// The rules of Windows.
+    WindowsPerms,
+    /// The owner on Unix.
+    Owner,
+    /// The group on Unix.
+    Group,
+    /// The owner on Windows.
+    WindowsOwner,
+    /// The project for quotas.
+    Project,
+    /// One flag, see [`Difference::name`].
+    Flags,
+    /// One attribute or security label, see [`Difference::name`].
+    Xattrs,
+    /// The capabilities of a program.
+    Caps,
+    /// When the contents last changed.
+    Time,
+    /// The path does not exist. This and the following have types as values.
+    Missing,
+    /// It is something else than was saved.
+    Type,
+    /// Only the snapshot lacks it, so `restore` leaves it alone.
+    Unrecorded,
+    /// An empty folder that [`crate::Restore::prune`] would remove.
+    Extra,
+}
+impl Property {
+    /// Its name in the snapshot and in `metastore diff --json`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Perms => "perms",
+            Self::Default => "default",
+            Self::WindowsPerms => "windows_perms",
+            Self::Owner => "owner",
+            Self::Group => "group",
+            Self::WindowsOwner => "windows_owner",
+            Self::Project => "project",
+            Self::Flags => "flags",
+            Self::Xattrs => "xattrs",
+            Self::Caps => "caps",
+            Self::Time => "time",
+            Self::Missing => "missing",
+            Self::Type => "type",
+            Self::Unrecorded => "unrecorded",
+            Self::Extra => "extra",
+        }
+    }
+}
+impl fmt::Display for Property {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.pad(self.as_str())
+    }
+}
+impl Serialize for Property {
+    fn serialize<S: Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        s.serialize_str(self.as_str())
+    }
+}
 
 /// One thing that differs from the snapshot. [`crate::Report`] prints them as the
 /// program does, and `Serialize` gives the form of `metastore diff --json`.
@@ -25,13 +97,8 @@ pub struct Difference {
     /// Where, relative to the top of the tree.
     #[serde(serialize_with = "path")]
     pub path: PathBuf,
-    /// The field that restore would change: `perms`, `default`, `owner`, `group`,
-    /// `project`, `flags`, `xattrs`, `caps`, `time`, and on Windows
-    /// `windows_perms` and `windows_owner`. Or `missing` if the path does not
-    /// exist, `type` if it is something else than was saved, and `unrecorded` if
-    /// only the snapshot lacks it. `extra` is an empty folder that `prune` would
-    /// remove. Those four have the types of the snapshot as values.
-    pub property: &'static str,
+    /// What restore would change, or why it cannot.
+    pub property: Property,
     /// Which attribute or flag. Security labels are attributes too.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
@@ -47,7 +114,7 @@ fn path<S: Serializer>(path: &Path, s: S) -> std::result::Result<S::Ok, S::Error
     s.serialize_str(&display(path))
 }
 impl Difference {
-    fn new(path: &Path, property: &'static str) -> Self {
+    fn new(path: &Path, property: Property) -> Self {
         Self {
             path: path.into(),
             property,
@@ -58,7 +125,7 @@ impl Difference {
     }
     pub(crate) fn kinds(
         path: &Path,
-        property: &'static str,
+        property: Property,
         saved: Option<Kind>,
         now: Option<Kind>,
     ) -> Self {
@@ -70,7 +137,10 @@ impl Difference {
     }
     /// Whether the values are types, not metadata.
     pub(crate) fn is_kind(&self) -> bool {
-        matches!(self.property, "missing" | "type" | "extra" | "unrecorded")
+        matches!(
+            self.property,
+            Property::Missing | Property::Type | Property::Extra | Property::Unrecorded
+        )
     }
     /// What restore would say about a path that it cannot bring back: it only
     /// creates folders, and never replaces anything.
@@ -78,8 +148,8 @@ impl Difference {
         let kind = |v: &Option<Value>| Kind::deserialize(v.as_ref()?).ok();
         let saved = kind(&self.saved)?;
         let reason = match self.property {
-            "missing" if saved != Kind::Dir => misplaced(saved, None),
-            "type" => misplaced(saved, kind(&self.now)),
+            Property::Missing if saved != Kind::Dir => misplaced(saved, None),
+            Property::Type => misplaced(saved, kind(&self.now)),
             _ => return None,
         };
         Some(Message::new(Level::Error, Some(&self.path), reason))
@@ -105,12 +175,12 @@ impl Found<'_> {
                 name,
                 saved: Some(saved),
                 now: Some(now),
-                ..Difference::new(self.path, of.label())
+                ..Difference::new(self.path, of.property())
             });
         }
     }
     fn has(&self, of: Component) -> bool {
-        self.rows.iter().any(|row| row.property == of.label())
+        self.rows.iter().any(|row| row.property == of.property())
     }
 }
 
@@ -209,7 +279,7 @@ pub(crate) fn find(
     bare.retain(|of| !found.has(*of) && (unread(*of) || !renewed(*of)));
     for of in bare {
         if !found.has(of) {
-            found.rows.push(Difference::new(p, of.label()));
+            found.rows.push(Difference::new(p, of.property()));
         }
     }
     Ok(found.rows)

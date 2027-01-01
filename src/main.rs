@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 mod hooks;
 use clap::{Args as Options, CommandFactory, Parser, Subcommand};
-use metastore::{ErrorKind, Interrupts, Level, Metastore, Report};
+use metastore::{ErrorKind, Interrupts, Level, Metastore, Property, Report};
 use std::{
     io::{self, Write},
     path::{Path, PathBuf},
@@ -182,7 +182,7 @@ fn run(args: Args) -> Result<bool, (Option<String>, bool)> {
             let mut differs = false;
             let mut report = report(args.verbose);
             let result = metastore.diff(&paths, options, |found| {
-                differs |= found.property != "unrecorded";
+                differs |= found.property != Property::Unrecorded;
                 if quiet {
                     return Ok(());
                 }
@@ -208,7 +208,7 @@ fn run(args: Args) -> Result<bool, (Option<String>, bool)> {
             report.reverse = true;
             let result = metastore.diff(&paths, options.into(), |found| {
                 // Restoring leaves files alone that are not in the snapshot.
-                if found.property == "unrecorded" {
+                if found.property == Property::Unrecorded {
                     return Ok(());
                 }
                 differs = true;

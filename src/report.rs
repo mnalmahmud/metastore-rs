@@ -1,6 +1,6 @@
 //! What the user is told about changes and refusals.
 #![forbid(unsafe_code)]
-use crate::snapshot::display;
+use crate::{difference::Property, snapshot::display};
 use std::{
     cell::RefCell,
     fmt,
@@ -79,20 +79,23 @@ pub enum Component {
 }
 impl Component {
     /// The field of the snapshot that holds it.
-    pub fn label(self) -> &'static str {
+    pub fn property(self) -> Property {
         match self {
-            Self::Owner if cfg!(windows) => "windows_owner",
-            Self::Owner => "owner",
-            Self::Group => "group",
-            Self::Perms if cfg!(windows) => "windows_perms",
-            Self::Perms => "perms",
-            Self::Default => "default",
-            Self::Xattrs => "xattrs",
-            Self::Flags => "flags",
-            Self::Caps => "caps",
-            Self::Project => "project",
-            Self::Time => "time",
+            Self::Owner if cfg!(windows) => Property::WindowsOwner,
+            Self::Owner => Property::Owner,
+            Self::Group => Property::Group,
+            Self::Perms if cfg!(windows) => Property::WindowsPerms,
+            Self::Perms => Property::Perms,
+            Self::Default => Property::Default,
+            Self::Xattrs => Property::Xattrs,
+            Self::Flags => Property::Flags,
+            Self::Caps => Property::Caps,
+            Self::Project => Property::Project,
+            Self::Time => Property::Time,
         }
+    }
+    pub fn label(self) -> &'static str {
+        self.property().as_str()
     }
 }
 /// Some paths were refused. Their messages were already reported.
