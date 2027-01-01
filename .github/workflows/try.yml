@@ -6,6 +6,11 @@ permissions:
   contents: read
 jobs:
   windows:
+    name: broken ${{ matrix.broken }}
+    strategy:
+      fail-fast: false
+      matrix:
+        broken: [false, true]
     runs-on: windows-2025
     timeout-minutes: 20
     steps:
@@ -13,44 +18,12 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Lose the audit rules
+        if: matrix.broken
+        shell: bash
+        run: |
+          sed -i 's/policy.audit = history.load(p)?.windows.and_then(|v| v.audit);/policy.audit = None;/' src/capture.rs
+          git diff --exit-code && exit 1 || true
       - name: Run tests as an ordinary user
         shell: pwsh
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          $tests = cargo test --locked --release --no-run --lib --test windows --message-format json |
-            ConvertFrom-Json | Where-Object { $_.profile.test -and $_.executable } | ForEach-Object executable
-          if ($tests.Count -ne 2) { throw "expected two test programs: $tests" }
-          $password = ConvertTo-SecureString "aA1!$(New-Guid)" -AsPlainText -Force
-          New-LocalUser tester -Password $password
-          Add-LocalGroupMember Users tester
-          icacls $pwd /grant 'tester:(OI)(CI)RX' /Q
-          mkdir C:\tester
-          @'
-          if ((whoami /groups) -match 'S-1-5-32-544') { 'this is an administrator'; exit 1 }
-          whoami /priv
-          $env:USERPROFILE = $env:HOME = 'C:\Users\tester'
-          $env:TMP = $env:TEMP = 'C:\Users\tester\AppData\Local\Temp'
-          icacls $env:TMP
-          $failed = 0
-          foreach ($test in $args) {
-            & $test --include-ignored --test-threads=1
-            if ($LASTEXITCODE) { $failed = 1 }
-          }
-          exit $failed
-          '@ > C:\tester\run.ps1
-          $run = @{
-            FilePath = 'pwsh'
-            ArgumentList = @('-NoProfile', '-File', 'C:\tester\run.ps1') + $tests
-            Credential = [pscredential]::new('tester', $password)
-            LoadUserProfile = $true
-            WorkingDirectory = 'C:\tester'
-            RedirectStandardOutput = 'C:\tester\out'
-            RedirectStandardError = 'C:\tester\err'
-            PassThru = $true
-          }
-          $process = Start-Process @run
-          $null = $process.Handle # or the exit code gets lost
-          $process.WaitForExit()
-          Get-Content C:\tester\out, C:\tester\err
-          "exit code: $($process.ExitCode)"
-          exit $process.ExitCode
+        run: tests/native/windows_user.ps1

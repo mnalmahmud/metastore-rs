@@ -821,7 +821,10 @@ fn audit_rules_that_nobody_may_see_stay_recorded() -> Result<()> {
     };
     t.save()?;
     recorded("after save")?;
-    assert_eq!(t.diff()?, []);
+    // `diff` says that it could not compare them.
+    let read = t.metastore().read()?;
+    let err = read.diff(&[], &Default::default(), |_| Ok(())).unwrap_err();
+    assert_eq!(err.kind(), crate::ErrorKind::Incomplete);
 
     // The access rules of the same file are still restored.
     icacls(&t.path("Sub/item"), &["/grant", "*S-1-1-0:F"])?;

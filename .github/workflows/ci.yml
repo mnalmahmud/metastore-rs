@@ -157,6 +157,10 @@ jobs:
       - name: Run tests
         shell: pwsh # Git Bash lets an administrator read every file
         run: cargo check-all
+      - name: Run tests as an ordinary user
+        if: matrix.os == 'windows-2025'
+        shell: pwsh
+        run: tests/native/windows_user.ps1
       - name: Run tests on ReFS, a new disk and a network drive
         if: matrix.arch == 'x86_64' # they do not depend on the processor
         shell: pwsh
