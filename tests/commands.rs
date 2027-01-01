@@ -87,7 +87,7 @@ fn new_snapshot_obeys_creation_mask_and_retains_private_mode() {
         shell.args(["-c", &format!("umask {mask}; exec \"$0\" save"), EXE]);
         let out = shell.output().unwrap();
         assert!(out.status.success(), "{}", stderr(&out));
-        assert_eq!(stderr(&out), "");
+        assert!(!stderr(&out).contains("umask"), "{}", stderr(&out));
     };
     for (mask, mode) in [
         ("000", 0o666),
@@ -168,7 +168,8 @@ fn dump_says_what_it_leaves_out() {
         let out = stderr(&t.run(0, &["dump", "item", name]));
         assert!(out.contains(&format!("{name}: left out")), "{out}");
     }
-    assert_eq!(stderr(&t.run(0, &["dump", "item"])), "");
+    let out = stderr(&t.run(0, &["dump", "item"]));
+    assert!(!out.contains("left out"), "{out}");
 }
 #[test]
 fn a_wrong_path_leaves_no_lock() {

@@ -157,6 +157,8 @@ jobs:
       - name: Run tests on ReFS, a new disk and a network drive
         if: matrix.arch == 'x86_64' # they do not depend on the processor
         shell: pwsh
+        env:
+          OS_IMAGE: ${{ matrix.os }}
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           function check($where, $skip) {
@@ -174,7 +176,8 @@ jobs:
           }
           # The tests expect the rules of drive C, where Everyone has none.
           icacls R:\tmp /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX'
-          check R:\tmp
+          # On Server 2022, ReFS does not replace a file that is in use.
+          check R:\tmp $(if ($env:OS_IMAGE -eq 'windows-2022') { '--skip', 'a_file_in_use' })
           # A new disk also has a rule for whoever creates a file, which every
           # folder keeps as its own.
           check N:\tmp @('--skip', 'rules_are_recorded_and_compared')
