@@ -11,7 +11,7 @@ linux=(':!src/linux*' ':!tests/limits.rs' ':!tests/linux.rs' ':!tests/native/lin
 bsd=(':!src/bsd*' ':!tests/native/freebsd*')
 windows=(':!src/windows*' ':!tests/windows.rs')
 unix=(':!src/unix*' ':!tests/commands.rs' ':!tests/common' ':!tests/data' ':!tests/git.rs'
-    ':!tests/hooks.rs' ':!tests/library.rs' ':!tests/native/root.sh')
+    ':!tests/hooks.rs' ':!tests/library.rs' ':!tests/signals.rs' ':!tests/native/root.sh')
 base=$1
 look() {
     needed=true # also if git fails

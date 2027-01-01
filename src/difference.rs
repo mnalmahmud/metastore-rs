@@ -10,7 +10,7 @@ use crate::{
     identity::Role,
     native::Object,
     perms::Perms,
-    report::{Component, Level, Message},
+    report::{Component, Message},
     snapshot::{Entries, display},
 };
 use serde::{Serialize, Serializer};
@@ -89,8 +89,8 @@ impl Serialize for Property {
     }
 }
 
-/// One thing that differs from the snapshot. [`crate::Report`] prints them as the
-/// program does, and `Serialize` gives the form of `metastore diff --json`.
+/// One thing that differs from the snapshot, or that was restored. `Serialize` gives
+/// the form of `metastore diff --json`.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[non_exhaustive]
 pub struct Difference {
@@ -106,7 +106,7 @@ pub struct Difference {
     /// none, and `None` if the value cannot be shown.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub saved: Option<Value>,
-    /// What it is now, written in the same way.
+    /// What it is now, or was before it was restored, written in the same way.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub now: Option<Value>,
 }
@@ -135,13 +135,6 @@ impl Difference {
             ..Self::new(path, property)
         }
     }
-    /// Whether the values are types, not metadata.
-    pub(crate) fn is_kind(&self) -> bool {
-        matches!(
-            self.property,
-            Property::Missing | Property::Type | Property::Extra | Property::Unrecorded
-        )
-    }
     /// What restore would say about a path that it cannot bring back: it only
     /// creates folders, and never replaces anything.
     pub fn problem(&self) -> Option<Message> {
@@ -152,7 +145,7 @@ impl Difference {
             Property::Type => misplaced(saved, kind(&self.now)),
             _ => return None,
         };
-        Some(Message::new(Level::Error, Some(&self.path), reason))
+        Some(Message::new(Some(&self.path), reason))
     }
 }
 
@@ -283,6 +276,16 @@ pub(crate) fn find(
         }
     }
     Ok(found.rows)
+}
+/// What the effects change, without values.
+pub(crate) fn bare(p: &Path, effects: &[Effect]) -> Vec<Difference> {
+    let mut rows: Vec<Difference> = vec![];
+    for of in effects.iter().map(|e| e.component().property()) {
+        if !rows.iter().any(|row| row.property == of) {
+            rows.push(Difference::new(p, of));
+        }
+    }
+    rows
 }
 fn letters(mode: u32) -> Value {
     crate::perms::letters(mode).into()

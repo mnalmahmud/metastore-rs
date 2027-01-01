@@ -1,11 +1,11 @@
 //! Differences as a person reads them, in the style of `git diff`.
 #![forbid(unsafe_code)]
-use crate::{Difference, Property, snapshot::display};
 use anstyle::{AnsiColor, Style};
+use metastore::{Difference, Property, escape};
 use serde_json::Value;
 use std::{
-    fmt,
     io::{self, Write},
+    path::PathBuf,
 };
 
 const OLD: Style = AnsiColor::Red.on_default();
@@ -16,24 +16,39 @@ const NAMES: usize = 11;
 /// How much of a value is shown.
 const LONGEST: usize = 60;
 
-/// Writes differences the way the program does: the path, then `-` for what was
-/// saved and `+` for what is there now.
+/// A difference with what the tests need to make one.
+#[derive(Clone)]
+struct Row {
+    path: PathBuf,
+    property: Property,
+    name: Option<String>,
+    saved: Option<Value>,
+    now: Option<Value>,
+}
+impl From<Difference> for Row {
+    fn from(d: Difference) -> Self {
+        Self {
+            path: d.path,
+            property: d.property,
+            name: d.name,
+            saved: d.saved,
+            now: d.now,
+        }
+    }
+}
+impl Row {
+    /// Whether the values are types, not metadata.
+    fn is_kind(&self) -> bool {
+        matches!(
+            self.property,
+            Property::Missing | Property::Type | Property::Extra | Property::Unrecorded
+        )
+    }
+}
+/// Writes the path, then `-` for what was saved and `+` for what is there now.
 ///
-/// Paths that follow each other and have the same changes share them. The text
-/// has colours, so write it through something like `anstream` if it is not only
-/// for a terminal.
-///
-/// # Examples
-///
-/// ```no_run
-/// use metastore::{Metastore, Report, Restore};
-///
-/// let etc = Metastore::new("/etc", |message| eprintln!("{message}"));
-/// let mut report = Report::new(std::io::stdout());
-/// etc.diff(&[], Restore::default(), |difference| report.add(difference))?;
-/// report.finish()?;
-/// # Ok::<(), Box<dyn std::error::Error>>(())
-/// ```
+/// Paths that follow each other and have the same changes share them. The text has
+/// colours.
 pub struct Report<W> {
     /// Show long values in full.
     pub verbose: bool,
@@ -41,17 +56,9 @@ pub struct Report<W> {
     pub reverse: bool,
     out: W,
     /// The path that is being collected. Its differences arrive in a row.
-    current: Vec<Difference>,
+    current: Vec<Row>,
     /// What changed for the paths written last.
     changes: String,
-}
-impl<W> fmt::Debug for Report<W> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Report")
-            .field("verbose", &self.verbose)
-            .field("reverse", &self.reverse)
-            .finish_non_exhaustive()
-    }
 }
 impl<W: Write> Report<W> {
     /// A report that is written while differences are added.
@@ -64,28 +71,18 @@ impl<W: Write> Report<W> {
             changes: String::new(),
         }
     }
-    /// Differences of one path must follow each other, as
-    /// [`crate::Metastore::diff`] passes them on.
-    ///
-    /// # Errors
-    ///
-    /// Those of the writer.
+    /// Differences of one path must follow each other.
     pub fn add(&mut self, difference: Difference) -> io::Result<()> {
-        if self
-            .current
-            .first()
-            .is_some_and(|d| d.path != difference.path)
-        {
+        self.row(difference.into())
+    }
+    fn row(&mut self, row: Row) -> io::Result<()> {
+        if self.current.first().is_some_and(|d| d.path != row.path) {
             self.path()?;
         }
-        self.current.push(difference);
+        self.current.push(row);
         Ok(())
     }
-    /// Write what is left. Call it at the end, or the last differences are missing.
-    ///
-    /// # Errors
-    ///
-    /// Those of the writer.
+    /// Write what is left.
     pub fn finish(mut self) -> io::Result<()> {
         self.path()?;
         self.out.write_all(self.changes.as_bytes())?;
@@ -112,9 +109,9 @@ impl<W: Write> Report<W> {
         } else {
             ""
         };
-        writeln!(self.out, "{PATH}{}{end}{PATH:#}", display(&first.path))
+        writeln!(self.out, "{PATH}{}{end}{PATH:#}", escape(&first.path))
     }
-    fn change(&self, row: &Difference, text: &mut String) {
+    fn change(&self, row: &Row, text: &mut String) {
         let mut line = |sign, name: &str, value: &str| {
             let style = if sign == '-' { OLD } else { NEW };
             let line = format!("{sign}{name:NAMES$}  {value}");
@@ -258,8 +255,8 @@ fn rule(value: &Value, full: bool) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
-    fn row(path: &str, property: Property, name: &str, saved: Value, now: Value) -> Difference {
-        Difference {
+    fn row(path: &str, property: Property, name: &str, saved: Value, now: Value) -> Row {
+        Row {
             path: path.into(),
             property,
             name: (!name.is_empty()).then(|| name.into()),
@@ -267,12 +264,12 @@ mod tests {
             now: Some(now),
         }
     }
-    fn shown(rows: Vec<Difference>, set: impl FnOnce(&mut Report<&mut Vec<u8>>)) -> String {
+    fn shown(rows: Vec<Row>, set: impl FnOnce(&mut Report<&mut Vec<u8>>)) -> String {
         let mut out = vec![];
         let mut report = Report::new(&mut out);
         set(&mut report);
         for row in rows {
-            report.add(row).unwrap();
+            report.row(row).unwrap();
         }
         report.finish().unwrap();
         let text = String::from_utf8(out).unwrap();
@@ -390,7 +387,7 @@ d
             row("c", Property::Missing, "", json!("file"), json!(null)),
             row("d", Property::Type, "", json!("dir"), json!("file")),
             row("e", Property::Unrecorded, "", json!(null), json!("dir")),
-            Difference {
+            Row {
                 saved: None,
                 now: None,
                 ..row("f", Property::Perms, "", json!(null), json!(null))

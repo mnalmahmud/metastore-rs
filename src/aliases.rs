@@ -49,6 +49,12 @@ impl Aliases {
             .find(|names| names.iter().any(|n| same(n, name)));
         names.into_iter().flatten().filter(move |n| !same(n, name))
     }
+    /// All lists, written as in the snapshot.
+    pub fn lists(&self, group: bool) -> Vec<Vec<String>> {
+        let lists = if group { &self.groups } else { &self.users };
+        let encode = |names: &Vec<Name>| names.iter().map(|n| n.encode()).collect();
+        lists.iter().map(encode).collect()
+    }
     /// What else this account is called on Unix.
     pub fn on_unix(&self, group: bool, name: &Name) -> impl Iterator<Item = &Name> {
         self.others(group, name).filter(|name| !windows(name))

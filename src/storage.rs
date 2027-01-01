@@ -6,7 +6,7 @@ use crate::{
     binding::{Evidence, Observation},
     native::{self, change_mode, observe},
     permissions::ACCESS,
-    report::{Level, notice},
+    report::warn,
     rules,
     signals::Interrupts,
 };
@@ -119,11 +119,7 @@ impl Drop for Candidate<'_> {
         if self.verify().is_ok()
             && let Err(e) = native::remove_file(self.parent, &self.name)
         {
-            notice(
-                Level::Warning,
-                None,
-                format_args!("cannot remove a temporary file: {e}"),
-            );
+            warn(None, format_args!("cannot remove a temporary file: {e}"));
         }
     }
 }
@@ -326,8 +322,7 @@ impl Destination {
             let old = observe(&old)?.1;
             if protected && meta.uid == 0 && old.uid != 0 {
                 // As for a first save, only root may see what only root can read.
-                notice(
-                    Level::Warning,
+                warn(
                     Some(&self.name),
                     "now belongs to root, as it says what only root may see",
                 );

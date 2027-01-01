@@ -196,6 +196,10 @@ property is `missing` for a path that does not exist, `type` if it is no longer 
 file or no longer a folder, and `unrecorded` if it is not in the snapshot. With
 `--prune`, it is `extra` for an empty folder that `restore --prune` would remove.
 
+A new version can add properties, and names in an object. So a script should skip
+those that it does not know. What is there now keeps its name and meaning, or the
+release notes say so.
+
 ## File times
 
 `save` leaves out modification times. To keep them, add `time` to the

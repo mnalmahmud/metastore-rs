@@ -116,7 +116,15 @@ impl Header {
             aliases: Aliases::default(),
         }
     }
-    fn read(line: &[u8]) -> Result<Self> {
+    /// What to save. Until the first save, all that is possible.
+    pub fn fields(&self) -> Fields {
+        if self.fields.is_empty() {
+            Fields::wanted(self.git)
+        } else {
+            self.fields
+        }
+    }
+    pub fn read(line: &[u8]) -> Result<Self> {
         #[derive(Deserialize)]
         struct Version {
             metastore: u64,
@@ -228,11 +236,14 @@ pub fn parse(mut input: impl BufRead) -> Result<(Header, Entries)> {
         }
         // Serde counts lines from the start of this one.
         let text = err.to_string();
-        let reason = match (json, text.rsplit_once(" at line 1 ")) {
+        let mut reason = match (json, text.rsplit_once(" at line 1 ")) {
             (Some(json), Some((reason, _))) if json.is_data() => reason.into(),
             (Some(_), Some((reason, column))) => format!("{reason} at {column}"),
             _ => text,
         };
+        if reason.contains("unknown field `") || reason.contains("unknown word \"") {
+            reason.push_str(". Or a newer version of this program wrote it");
+        }
         Box::new(InvalidRecord::Line(number, reason))
     })?;
     if let Some(p) = entries.misplaced() {
@@ -440,6 +451,8 @@ mod tests {
             ("{}", "-f"),
             (r#"{"metastore":2,"new":true}"#, "newer version"),
             (r#"{"metastore":1,"new":true}"#, "unknown field `new`"),
+            (r#"{"metastore":1,"new":true}"#, "a newer version"),
+            (r#"{"metastore":1,"fields":["new"]}"#, "a newer version"),
             (r#"{"metastore":1,"fields":["mode"]}"#, "use perms, log"),
             (r#"{"metastore":1,"fields":["flags"]}"#, "flags.immutable"),
             (

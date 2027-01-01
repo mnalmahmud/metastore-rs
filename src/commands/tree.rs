@@ -55,8 +55,8 @@ impl Tree {
     pub(super) fn skip(&self, p: &Path, dir: bool) -> bool {
         self.index.protected(p) || self.excluded(p, dir)
     }
-    /// Save refuses unmerged paths. Other commands skip them.
-    pub(super) fn check_conflicts(&mut self, scope: &[PathBuf], save: bool) -> Result<()> {
+    /// A path that is not merged has no metadata that can be trusted.
+    pub(super) fn check_conflicts(&mut self, scope: &[PathBuf], then: Conflict) -> Result<()> {
         for name in self.index.conflicts() {
             if !scope
                 .iter()
@@ -65,10 +65,14 @@ impl Tree {
             {
                 continue;
             }
-            if save {
-                return Err(format!("{}: merge conflict", display(name)).into());
+            let text = "merge conflict, left out";
+            match then {
+                Conflict::Refuse => {
+                    return Err(format!("{}: merge conflict", display(name)).into());
+                }
+                Conflict::Mention => warn(Some(name), text),
+                Conflict::Skip => fail(Some(name), text),
             }
-            notice(Level::Error, Some(name), "merge conflict, left out");
             self.conflicted = true;
         }
         Ok(())
@@ -110,7 +114,6 @@ impl Tree {
             old,
             &self.accounts,
             fields,
-            &self.notes,
         )?;
         for p in touched {
             let mut e = entries.load(&p)?;
@@ -190,7 +193,7 @@ impl Tree {
             |p, id| {
                 if let Walk::Glance(entries) = walk {
                     if !entries.directory(p) {
-                        self.notes.add(p, "permission denied");
+                        warn(Some(p), "permission denied");
                         closed.borrow_mut().insert(p.to_owned());
                     }
                     return Ok(());
@@ -200,13 +203,13 @@ impl Tree {
                 }
                 self.retained.borrow_mut().insert(p.to_owned(), id);
                 let text = "permission denied, keeping what was saved";
-                notice(Level::Warning, Some(p), text);
+                warn(Some(p), text);
                 Ok(())
             },
             |p| {
                 if crate::relpath::misread(p.as_os_str().as_encoded_bytes()) {
                     if !glance {
-                        self.notes.add(p, MISREAD);
+                        warn(Some(p), MISREAD);
                     }
                     return Ok(None);
                 }
@@ -246,7 +249,7 @@ impl Tree {
                 }
                 if !glance && obj.meta.is_file() && self.index.executable_mismatch(p, obj.meta.mode)
                 {
-                    self.notes.add(p, "Git has another executable bit for it")
+                    warn(Some(p), "Git has another executable bit for it")
                 }
                 let stand_in = self.index.stands_for_link(p, &obj.meta);
                 Ok(Some((
@@ -406,9 +409,10 @@ fn keep_foreign(old: &Entries, tree: &Tree, p: &Path, v: &Entry, e: &mut Entry) 
     match super::adapt::made_from(tree, old, p, v, equal) {
         Ok(true) => e.windows = None,
         Ok(false) => (),
-        Err(err) => tree
-            .notes
-            .add(p, format_args!("cannot compare with its perms, {err}")),
+        Err(err) => warn(
+            Some(p),
+            format_args!("cannot compare with its perms, {err}"),
+        ),
     }
     Ok(())
 }
@@ -433,8 +437,7 @@ fn keep_foreign(old: &Entries, tree: &Tree, p: &Path, v: &Entry, e: &mut Entry) 
         }
     }
     if e.permissions != v.permissions {
-        tree.notes
-            .add(p, "perms: saved, but windows_perms stays the same");
+        warn(Some(p), "perms: saved, but windows_perms stays the same");
     }
     Ok(())
 }
@@ -530,9 +533,10 @@ pub(super) fn reconcile(
                     }
                     *e.identity_mut(role) = Some(id);
                 }
-                Err(err) if err.is::<Unresolved>() => tree
-                    .notes
-                    .add(p, format_args!("saving the live {}, {err}", role.key())),
+                Err(err) if err.is::<Unresolved>() => warn(
+                    Some(p),
+                    format_args!("saving the live {}, {err}", role.key()),
+                ),
                 Err(err) => return Err(format!("{}: {err}", display(p)).into()),
             }
         }
@@ -569,8 +573,10 @@ pub(super) fn reconcile(
                 Err(err)
                     if err.is::<Unresolved>() || err.is::<crate::permissions::Incomparable>() =>
                 {
-                    tree.notes
-                        .add(p, format_args!("perms: kept as they were saved, {err}"));
+                    warn(
+                        Some(p),
+                        format_args!("perms: kept as they were saved, {err}"),
+                    );
                     for role in [Role::Owner, Role::Group] {
                         let live = e.identity_mut(role);
                         if live.is_none() {
@@ -585,7 +591,7 @@ pub(super) fn reconcile(
         }
         keep_foreign(old, tree, p, v, e)?;
         for message in crate::identity::fallbacks(&tree.accounts, e) {
-            tree.notes.add(p, message);
+            warn(Some(p), message);
         }
         // What a line leaves out has more than one form here.
         let settled = |e: &Entry| Line::new(e.clone(), fields).entry(fields);
@@ -605,7 +611,7 @@ pub(super) fn reconcile(
             "files lose"
         };
         let text = format_args!("{narrowed} {files} what `fields` no longer lists");
-        notice(Level::Warning, None, text);
+        warn(None, text);
     }
     let added = new.keys().filter(|p| !old.contains_key(p)).count();
     let gone = old.keys().filter(|p| !new.contains_key(p)).count();

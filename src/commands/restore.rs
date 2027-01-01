@@ -22,10 +22,11 @@ struct Run<'a> {
     tree: &'a Tree,
     entries: &'a Entries,
     verbose: bool,
-    options: crate::Restore,
+    options: &'a crate::Restore,
     /// Otherwise only say what would change.
     apply: bool,
-    found: &'a mut dyn FnMut(Difference) -> io::Result<()>,
+    /// Receives what differs, or what was changed.
+    found: Option<&'a mut dyn FnMut(Difference) -> io::Result<()>>,
     /// Entries that differ from the snapshot for this run only.
     merged: Entries,
     aliases: HashMap<(u64, u64), crate::links::Group<'a>>,
@@ -55,9 +56,9 @@ pub(super) fn restore(
     entries: &Entries,
     scope: &[PathBuf],
     verbose: bool,
-    options: crate::Restore,
+    options: &crate::Restore,
     apply: bool,
-    found: &mut dyn FnMut(Difference) -> io::Result<()>,
+    found: Option<&mut dyn FnMut(Difference) -> io::Result<()>>,
 ) -> Result<Outcome> {
     let mut run = Run {
         tree,
@@ -65,12 +66,13 @@ pub(super) fn restore(
         verbose,
         options,
         apply,
-        found,
+        // The reference has to be as short as the others.
+        found: found.map(|found| found as _),
         merged: Entries::new(),
         aliases: HashMap::new(),
         accounts: tree.accounts.again(),
         opened: vec![],
-        failures: Failures::new(verbose),
+        failures: Failures::default(),
         created: HashSet::new(),
         outcome: NOTHING,
     };
@@ -85,8 +87,13 @@ pub(super) fn restore(
     if apply {
         let ready = run.create(admitted)?;
         let blocked = run.failures.count() != 0;
-        let removed = run.prune(&ready, blocked, &mut spellings)?;
+        let mut removed = vec![];
+        let pruned = run.prune(&ready, blocked, &mut spellings, &mut removed);
         run.outcome.changed += removed.len();
+        for p in &removed {
+            run.tell(Difference::kinds(p, Property::Extra, None, Some(Kind::Dir)))?;
+        }
+        pruned?;
         drop(spellings);
         tree.check_selection()?;
         // The names of one file can be in several folders, so do those files while
@@ -114,7 +121,8 @@ pub(super) fn restore(
             Comparison::Present(_) => false,
         };
         let blocked = run.failures.count() != 0 || comparisons.iter().any(stuck);
-        let extra = run.prune(&admitted.work, blocked, &mut spellings)?;
+        let mut extra = vec![];
+        run.prune(&admitted.work, blocked, &mut spellings, &mut extra)?;
         let mut unrecorded = tree.unrecorded(entries, scope, &mut spellings)?;
         let gone: HashSet<_> = extra.iter().collect();
         unrecorded.retain(|(p, _)| !gone.contains(p));
@@ -136,7 +144,7 @@ pub(super) fn restore(
                 Comparison::Present(id) => run.execute(p, id)?,
                 Comparison::Missing => {
                     run.outcome.changed += 1;
-                    (run.found)(Difference::kinds(
+                    run.tell(Difference::kinds(
                         p,
                         Property::Missing,
                         entries.kind(p),
@@ -146,13 +154,13 @@ pub(super) fn restore(
                 Comparison::Other(live) => {
                     run.outcome.changed += 1;
                     let recorded = entries.kind(p);
-                    (run.found)(Difference::kinds(p, Property::Type, recorded, Some(live)))?
+                    run.tell(Difference::kinds(p, Property::Type, recorded, Some(live)))?
                 }
             }
         }
         for p in extra {
             run.outcome.changed += 1;
-            (run.found)(Difference::kinds(
+            run.tell(Difference::kinds(
                 &p,
                 Property::Extra,
                 None,
@@ -160,7 +168,7 @@ pub(super) fn restore(
             ))?;
         }
         for (p, kind) in unrecorded {
-            (run.found)(Difference::kinds(
+            run.tell(Difference::kinds(
                 &p,
                 Property::Unrecorded,
                 None,
@@ -224,6 +232,11 @@ impl<'a> Run<'a> {
             }
         }
         Ok(())
+    }
+    fn tell(&mut self, difference: Difference) -> io::Result<()> {
+        self.found
+            .as_mut()
+            .map_or(Ok(()), |found| found(difference))
     }
     fn load(&self, p: &Path) -> Result<Entry> {
         if self.merged.contains_key(p) {
@@ -370,7 +383,7 @@ impl<'a> Run<'a> {
                 }
                 if self.verbose && group.links > group.seen {
                     let text = "other names of this file get the same metadata";
-                    notice(Level::Warning, Some(p), text);
+                    warn(Some(p), text);
                 }
             }
             let recorded = self.load(p)?;
@@ -405,7 +418,7 @@ impl<'a> Run<'a> {
                 }
             };
             for message in crate::identity::fallbacks(&self.tree.accounts, &entry) {
-                self.tree.notes.add(p, message);
+                warn(Some(p), message);
             }
             if entry != recorded {
                 self.merged.insert(p.to_owned(), &entry)?;
@@ -481,6 +494,8 @@ impl<'a> Run<'a> {
                     Ok(id) => {
                         self.created.insert(p);
                         self.outcome.changed += 1;
+                        let missing = Property::Missing;
+                        self.tell(Difference::kinds(p, missing, Some(Kind::Dir), None))?;
                         id
                     }
                     Err(err) => {
@@ -507,18 +522,18 @@ impl<'a> Run<'a> {
         ready: &Work,
         blocked: bool,
         spellings: &mut Spellings,
-    ) -> Result<Vec<PathBuf>> {
+        found: &mut Vec<PathBuf>,
+    ) -> Result<()> {
         let (tree, entries) = (self.tree, self.entries);
         if !self.options.prune {
-            return Ok(vec![]);
+            return Ok(());
         }
         if tree.existing_only || tree.conflicted || blocked {
             let text = "--prune removed nothing, because not everything can be restored";
-            notice(Level::Warning, None, text);
-            return Ok(vec![]);
+            warn(None, text);
+            return Ok(());
         }
         tree.check_selection()?;
-        let mut found = vec![];
         let mut stuck = Default::default();
         for row in ready.replay(entries) {
             let (_, p, binding) = row?;
@@ -530,9 +545,7 @@ impl<'a> Run<'a> {
                 binding
                     .ok_or("missing prune anchor identity")?
                     .reopen(&tree.root, p)?;
-                prune(
-                    tree, entries, p, self.apply, spellings, &mut found, &mut stuck,
-                )?;
+                prune(tree, entries, p, self.apply, spellings, found, &mut stuck)?;
             }
         }
         for (p, reason) in stuck {
@@ -541,10 +554,10 @@ impl<'a> Run<'a> {
                 self.outcome.entries += usize::from(!entries.contains_key(&p));
                 self.failures.add(&p, reason);
             } else {
-                tree.notes.add(&p, reason);
+                warn(Some(&p), reason);
             }
         }
-        Ok(found)
+        Ok(())
     }
 
     /// Close the folders from this path on. Everything in them is done, even if
@@ -562,13 +575,17 @@ impl<'a> Run<'a> {
         crate::signals::Interrupts::check()?;
         let mut stage = Stage::Execute;
         if self.apply {
-            if let Err(err) = self.update(p, id, e, &mut stage) {
+            let mut done = vec![];
+            if let Err(err) = self.update(p, id, e, &mut stage, &mut done) {
                 self.failures.record(p, stage, err);
             }
-            return Ok(());
+            return done
+                .into_iter()
+                .try_for_each(|d| self.tell(d))
+                .map_err(Into::into);
         }
         match self.compare(p, id, e) {
-            Ok(rows) => rows.into_iter().try_for_each(&mut self.found)?,
+            Ok(rows) => rows.into_iter().try_for_each(|d| self.tell(d))?,
             Err(err) => self.failures.record(p, Stage::Inspect, err),
         }
         Ok(())
@@ -592,7 +609,7 @@ impl<'a> Run<'a> {
     fn note_unsupported(&self, p: &Path, reasons: impl IntoIterator<Item = String>) {
         if self.verbose {
             for reason in reasons {
-                self.tree.notes.add(p, reason);
+                warn(Some(p), reason);
             }
         }
     }
@@ -610,7 +627,14 @@ impl<'a> Run<'a> {
         Ok(rows)
     }
 
-    fn update(&mut self, p: &Path, id: Binding, e: &Entry, stage: &mut Stage) -> Result<()> {
+    fn update(
+        &mut self,
+        p: &Path,
+        id: Binding,
+        e: &Entry,
+        stage: &mut Stage,
+        done: &mut Vec<Difference>,
+    ) -> Result<()> {
         let mut obj = id.reopen(&self.tree.root, p)?;
         self.check_links(id, &obj)?;
         obj.prepare()?;
@@ -627,6 +651,11 @@ impl<'a> Run<'a> {
             unsupported: vec![],
         };
         let planned = effects.len();
+        // A new folder was already passed on as a whole.
+        if self.found.is_some() && planned != 0 && !self.created.contains(p) {
+            *done = crate::difference::find(p, &obj, e, &effects, &self.tree.accounts)
+                .unwrap_or_else(|_| crate::difference::bare(p, &effects));
+        }
         let result = if planned == 0 {
             Ok(())
         } else {
@@ -636,6 +665,9 @@ impl<'a> Run<'a> {
                     self.verify(p, id, e, &mut obj, &mut run)
                 })
         };
+        if !done.is_empty() {
+            self.keep_done(p, id, e, &mut obj, done);
+        }
         let changed = run.unsupported.len() < planned;
         self.note_unsupported(p, run.unsupported.into_iter().map(|(_, reason)| reason));
         for problem in &run.problems {
@@ -645,6 +677,35 @@ impl<'a> Run<'a> {
             self.outcome.changed += 1;
         }
         result
+    }
+
+    /// Keep only what is now as it was saved. A change can be refused, or a
+    /// stricter one made in its place, and a message then says so.
+    fn keep_done(
+        &self,
+        p: &Path,
+        id: Binding,
+        e: &Entry,
+        obj: &mut Object,
+        done: &mut Vec<Difference>,
+    ) {
+        let left = id.reopen(&self.tree.root, p).and_then(|now| {
+            obj.meta = now.meta;
+            let plan = plan(obj, e, &self.accounts, None);
+            let left = crate::difference::find(p, obj, e, &plan.effects, &self.accounts)?;
+            Ok((left, plan.problems))
+        });
+        let Ok((left, problems)) = left else {
+            done.clear();
+            return;
+        };
+        done.retain(|row| {
+            let same = |other: &Difference| {
+                other.property == row.property && (other.name.is_none() || other.name == row.name)
+            };
+            let unsure = |problem: &Problem| problem.component.property() == row.property;
+            !left.iter().any(same) && !problems.iter().any(unsure)
+        });
     }
 
     fn change(
@@ -725,8 +786,8 @@ impl<'a> Run<'a> {
                 && let Some(name) = accounts.name(role, number)?
             {
                 let key = role.key();
-                self.tree.notes.add(
-                    p,
+                warn(
+                    Some(p),
                     format_args!("{key}: number {number} is {} on this system", name.encode()),
                 );
             }

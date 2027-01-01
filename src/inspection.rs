@@ -39,14 +39,9 @@ struct Captured {
     notices: Vec<Notice>,
 }
 impl Captured {
-    fn store(
-        self,
-        request: &Request,
-        entries: &mut Entries,
-        notes: &crate::report::Summary,
-    ) -> Result<()> {
+    fn store(self, request: &Request, entries: &mut Entries) -> Result<()> {
         for notice in self.notices {
-            notes.add(&request.path, notice);
+            crate::report::warn(Some(&request.path), notice);
         }
         entries.insert(request.path.clone(), &self.record)
     }
@@ -100,7 +95,6 @@ pub fn capture(
     history: &Entries,
     accounts: &SystemAccounts,
     fields: Fields,
-    notes: &crate::report::Summary,
 ) -> Result<Entries> {
     const PER_WORKER: usize = 256;
     let mut entries = Entries::new();
@@ -112,7 +106,7 @@ pub fn capture(
         };
         if batch.len() <= PER_WORKER || workers == 1 {
             for request in batch {
-                inspect(request)?.store(request, &mut entries, notes)?
+                inspect(request)?.store(request, &mut entries)?
             }
             return Ok(());
         }
@@ -126,7 +120,7 @@ pub fn capture(
             for (chunk, job) in jobs {
                 let records = job.join().map_err(|_| "inspection worker panicked")?;
                 for (request, record) in chunk.iter().zip(records) {
-                    record?.store(request, &mut entries, notes)?;
+                    record?.store(request, &mut entries)?;
                 }
             }
             Ok(())
@@ -207,7 +201,6 @@ mod tests {
             &Entries::new(),
             &SystemAccounts::default(),
             Fields::wanted(false),
-            &crate::report::Summary::new(crate::report::Level::Warning, false),
         );
         assert!(
             result
@@ -246,7 +239,6 @@ mod tests {
             &Entries::new(),
             &SystemAccounts::default(),
             Fields::wanted(false),
-            &crate::report::Summary::new(crate::report::Level::Warning, false),
         )?;
         let serial = capture(
             &root,
@@ -255,7 +247,6 @@ mod tests {
             &Entries::new(),
             &SystemAccounts::default(),
             Fields::wanted(false),
-            &crate::report::Summary::new(crate::report::Level::Warning, false),
         )?;
         assert!(parallel.keys().eq(serial.keys()));
         for p in parallel.keys() {

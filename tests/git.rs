@@ -471,3 +471,23 @@ fn symlinked_ignore_sources_follow_git() {
     );
     assert!(text.contains(r#""nested""#), "{text}");
 }
+
+#[test]
+fn every_merge_conflict_is_named() {
+    let t = Tree::new();
+    t.tool("git", &["init", "-q"]);
+    for name in ["item", "other"] {
+        t.file(name, 0o600);
+        t.tool("git", &["add", name]);
+    }
+    t.run(0, &["save"]);
+    conflict(&t, "item");
+    conflict(&t, "other");
+    let text = stderr(&t.run(1, &["restore"]));
+    for name in ["item", "other"] {
+        assert!(
+            text.contains(&format!("{name}: merge conflict, left out")),
+            "{text}"
+        );
+    }
+}

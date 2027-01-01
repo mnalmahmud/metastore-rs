@@ -22,11 +22,11 @@ required-features = ["cli"]
 [features]
 default = ["cli"]
 # What only the program needs. Programs that use the library can leave it out.
-cli = ["dep:anstream", "dep:clap", "dep:clap_complete", "dep:mimalloc"]
+cli = ["dep:anstream", "dep:anstyle", "dep:clap", "dep:clap_complete", "dep:mimalloc"]
 
 [dependencies]
 anstream = { version = "1", optional = true }
-anstyle = "1"
+anstyle = { version = "1", optional = true }
 clap = { version = "4", features = ["derive"], optional = true }
 clap_complete = { version = "4", optional = true }
 gix = { version = "0.91", default-features = false, features = ["index", "sha1", "sha256"] }

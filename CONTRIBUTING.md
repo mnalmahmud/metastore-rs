@@ -46,7 +46,7 @@ mise run audit
 | --- | --- |
 | `commands.rs`, `git.rs` | Every command, on every Unix, and Git |
 | `hooks.rs` | The example Git hooks, in real repositories |
-| `library.rs` | The library, as another program calls it |
+| `library.rs`, `signals.rs` | The library, as another program calls it |
 | `linux.rs`, `limits.rs` | Linux only: what other systems lack and old mistakes, then size and resource limits |
 | `windows.rs` | Windows only: the command line and the hooks. All else is in `src/windows/tests.rs`, which runs all commands on real files |
 | `native` | Tests that need root or a system of their own |

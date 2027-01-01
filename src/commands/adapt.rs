@@ -11,7 +11,7 @@ pub(super) fn local_intent(entry: &mut Entry, path: &Path, report: bool) {
     let unsupported = |key: &str| {
         if report {
             let text = format_args!("{key}: not supported here");
-            notice(Level::Warning, Some(path), text);
+            warn(Some(path), text);
         }
     };
     let kind = entry.kind;
@@ -80,12 +80,12 @@ fn look(tree: &Tree, p: &Path) -> Result<Option<Object>> {
         Err(err) => Err(err.into()),
     }
 }
-fn noted(tree: &Tree, p: &Path, done: Converted) -> Option<Permissions> {
+fn noted(p: &Path, done: Converted) -> Option<Permissions> {
     let (policy, left_out) = done?;
     if left_out {
         let from = if cfg!(windows) { "Unix" } else { "Windows" };
-        tree.notes.add(
-            p,
+        warn(
+            Some(p),
             format_args!("perms: converted from {from}, some access left out"),
         );
     }
@@ -102,7 +102,7 @@ pub(super) fn made_from(
 ) -> Result<bool> {
     let live = look(tree, p)?;
     let convert = |permissive| translate(tree, entries, p, entry, live.as_ref(), permissive);
-    let found = convert(false).and_then(|done| same(noted(tree, p, done)));
+    let found = convert(false).and_then(|done| same(noted(p, done)));
     let wider = || same(convert(true)?.map(|(policy, _)| policy));
     if !matches!(found, Ok(true)) && matches!(wider(), Ok(true)) {
         return Ok(true);
@@ -245,7 +245,7 @@ pub(super) fn project_permissions(
     entries: &Entries,
     p: &Path,
     entry: &mut Entry,
-    options: Restore,
+    options: &Restore,
     apply: bool,
     verbose: bool,
 ) -> Result<()> {
@@ -254,7 +254,7 @@ pub(super) fn project_permissions(
         // The nearest ones for this kind, unless there is nothing to say about them.
         let live = look(tree, p)?;
         let done = translate(tree, entries, p, entry, live.as_ref(), options.permissive)?;
-        *entry.sides_mut().0 = noted(tree, p, done);
+        *entry.sides_mut().0 = noted(p, done);
     }
     let kind = entry.kind;
     let (local, foreign) = entry.sides_mut();
@@ -284,7 +284,7 @@ pub(super) fn project_permissions(
     if !direct_audit && policy.audit.is_some() {
         if verbose {
             let text = "perms: audit and alarm rules not supported here";
-            notice(Level::Warning, Some(p), text);
+            warn(Some(p), text);
         }
         policy.audit = None;
         if policy.classes.is_none() && policy.access.is_none() {
@@ -306,7 +306,7 @@ pub(super) fn project_permissions(
                 crate::perms::letters(projection.policy.stat_mode().unwrap_or_default()),
                 projection.report(kind, permissive)
             );
-            tree.notes.add(p, note);
+            warn(Some(p), note);
         }
         *policy = Permissions {
             audit,

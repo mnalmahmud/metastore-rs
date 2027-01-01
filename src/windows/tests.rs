@@ -92,9 +92,9 @@ fn a_name_that_is_no_text_is_left_out() -> Result<()> {
     // It keeps its folder from being pruned.
     fs::create_dir(t.path("extra"))?;
     fs::write(t.path("extra").join(&odd), b"x")?;
-    t.metastore().restore(
+    t.metastore().read()?.restore(
         &[],
-        crate::Restore {
+        &crate::Restore {
             prune: true,
             ..Default::default()
         },
@@ -204,9 +204,7 @@ impl Tree {
         self.0.path().join(name)
     }
     fn metastore(&self) -> Metastore {
-        Metastore::new(self.0.path(), |message| {
-            println!("{}: {message}", message.level)
-        })
+        Metastore::new(self.0.path(), |warning| println!("{warning}"))
     }
     fn save(&self) -> Result<()> {
         self.metastore().save(&[])?;
@@ -215,24 +213,26 @@ impl Tree {
     /// Everything that differs, and the names of the properties.
     fn diff(&self) -> Result<Vec<Difference>> {
         let mut out = vec![];
-        self.metastore().diff(&[], Default::default(), |d| {
-            println!("{d:?}");
-            // Most of these snapshots only record what they test.
-            if d.property != Property::Unrecorded {
-                out.push(d);
-            }
-            Ok(())
-        })?;
+        self.metastore()
+            .read()?
+            .diff(&[], &Default::default(), |d| {
+                println!("{d:?}");
+                // Most of these snapshots only record what they test.
+                if d.property != Property::Unrecorded {
+                    out.push(d);
+                }
+                Ok(())
+            })?;
         Ok(out)
     }
     fn restore(&self) -> Result<()> {
-        self.metastore().restore(&[], Default::default())?;
+        self.metastore().read()?.restore(&[], &Default::default())?;
         Ok(())
     }
     /// The rules set on an object itself.
     fn own(&self, name: &str) -> Result<Value> {
         let mut out = vec![];
-        self.metastore().dump(&[name.into()], &mut out)?;
+        self.metastore().scan(&[name.into()])?.write(&mut out)?;
         for line in str::from_utf8(&out)?.lines() {
             let mut row: Value = serde_json::from_str(line)?;
             if row["path"] == name {
@@ -331,9 +331,9 @@ fn rules_are_recorded_and_compared() -> Result<()> {
     assert_eq!(t.diff()?, []);
 
     let mut out = vec![];
-    t.metastore().dump(&["Sub".into()], &mut out)?;
+    t.metastore().scan(&["Sub".into()])?.write(&mut out)?;
     let mut stored = vec![];
-    t.metastore().dump(&[], &mut stored)?;
+    t.metastore().read()?.write(&mut stored)?;
     assert_eq!(stored, fs::read(t.path(".metadata"))?);
     let mut dumped = str::from_utf8(&out)?
         .lines()
@@ -582,7 +582,7 @@ fn missing_folders_get_their_rules_and_extra_ones_go() -> Result<()> {
         prune: true,
         ..Default::default()
     };
-    t.metastore().restore(&[], prune)?;
+    t.metastore().read()?.restore(&[], &prune)?;
     assert!(!t.path("Sub/extra").exists());
     assert!(t.path("Sub/full/file").exists() && t.path("Sub/empty/deep").exists());
     Ok(())
@@ -600,7 +600,7 @@ fn a_folder_that_shows_nothing_does_not_stop_the_others() -> Result<()> {
         ..Default::default()
     };
     // Git Bash gives an administrator the right to read everything.
-    if let Err(err) = t.metastore().restore(&[], prune) {
+    if let Err(err) = t.metastore().read()?.restore(&[], &prune) {
         assert_eq!(err.kind(), crate::ErrorKind::Incomplete);
     }
     assert!(!t.path("Sub/last").exists());
@@ -630,7 +630,11 @@ fn one_refused_file_does_not_stop_the_others() -> Result<()> {
     t.save()?;
     icacls(&t.path("Sub/other"), &["/grant", "*S-1-1-0:F"])?;
     fs::remove_file(t.path("Sub/item"))?;
-    let err = t.metastore().restore(&[], Default::default()).unwrap_err();
+    let err = t
+        .metastore()
+        .read()?
+        .restore(&[], &Default::default())
+        .unwrap_err();
     assert_eq!(err.kind(), crate::ErrorKind::Incomplete);
     assert_eq!(t.own("Sub/other")?, Value::Null);
     assert!(!shown(&t.path("Sub/other"))?.contains("Everyone"));
@@ -750,7 +754,11 @@ fn owners_are_restored_if_the_header_names_them() -> Result<()> {
         fs::write(t.path(".metadata"), &text)?;
         t.restore()?;
     } else {
-        let err = t.metastore().restore(&[], Default::default()).unwrap_err();
+        let err = t
+            .metastore()
+            .read()?
+            .restore(&[], &Default::default())
+            .unwrap_err();
         assert_eq!(err.kind(), crate::ErrorKind::Incomplete);
     }
     assert_eq!(owner()?, before);

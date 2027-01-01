@@ -677,8 +677,9 @@ fn a_rule_with_a_condition_does_not_stop_save() -> Result<()> {
     assert!(!rows[3].contains("perms"), "{text}");
     let said = notes.lock().unwrap().join("\n");
     assert!(said.contains("a: access list: not saved"), "{said}");
-    m.diff(&[], Default::default(), |d| panic!("{d:?}"))?;
-    m.restore(&[], Default::default())?;
+    m.read()?
+        .diff(&[], &Default::default(), |d| panic!("{d:?}"))?;
+    m.read()?.restore(&[], &Default::default())?;
     let after: Result<Acl> = read();
     assert_eq!(after?, before);
     Ok(())

@@ -5,7 +5,7 @@ use crate::native::Handlers;
 use std::{
     fmt, io,
     sync::{
-        Mutex, MutexGuard,
+        Mutex, MutexGuard, TryLockError,
         atomic::{AtomicI32, Ordering},
     },
 };
@@ -21,16 +21,16 @@ pub(crate) extern "C" fn interrupted(signal: i32) {
 ///
 /// The signals are SIGINT, SIGTERM and SIGHUP, and on Windows Ctrl+C and the end of
 /// the console. It changes the handlers of the whole process, so it is meant for
-/// programs. A second one waits for the first to be dropped.
+/// programs. There can only be one at a time.
 ///
 /// # Examples
 ///
 /// ```no_run
 /// use metastore::{ErrorKind, Interrupts, Metastore, Restore};
 ///
-/// let etc = Metastore::new("/etc", |message| eprintln!("{message}"));
+/// let etc = Metastore::new("/etc", |warning| eprintln!("{warning}"));
 /// let _signals = Interrupts::install()?;
-/// match etc.restore(&[], Restore::default()) {
+/// match etc.read()?.restore(&[], &Restore::default()) {
 ///     Err(err) if err.kind() == ErrorKind::Interrupted => println!("stopped, run it again"),
 ///     result => println!("{} files changed", result?.changed),
 /// }
@@ -59,11 +59,17 @@ impl Interrupts {
     ///
     /// # Errors
     ///
-    /// If the system does not allow it.
+    /// The kind is [`io::ErrorKind::ResourceBusy`] if there is one already. Otherwise
+    /// the system does not allow it.
     pub fn install() -> io::Result<Self> {
-        let lock = HANDLER_LOCK
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let lock = match HANDLER_LOCK.try_lock() {
+            Ok(lock) => lock,
+            Err(TryLockError::Poisoned(err)) => err.into_inner(),
+            Err(TryLockError::WouldBlock) => {
+                let text = "another part of this program handles the signals already";
+                return Err(io::Error::new(io::ErrorKind::ResourceBusy, text));
+            }
+        };
         INTERRUPTED.store(0, Ordering::Relaxed);
         Ok(Self {
             _handlers: Handlers::install()?,
