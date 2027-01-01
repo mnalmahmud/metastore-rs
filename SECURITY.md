@@ -1,24 +1,20 @@
 # Security
 
-Please [report it privately](https://github.com/mnalmahmud/metastore-rs/security/advisories/new),
-not in a public issue. Say what somebody could do, how to see it happen, your
-system, and what `metastore --version` says. Remove names and labels that you do
-not want to share from a snapshot.
+## Report a problem
+
+Please [report it privately](https://github.com/mnalmahmud/metastore-rs/security/advisories/new), not in a public issue. Say what somebody could do, how to see it happen, your system, and what `metastore --version` says. Remove names and labels that you do not want to share from a snapshot.
 
 Only the newest release gets fixes.
 
-A way around one of the
-[rules that must not break](DEVELOPMENT.md#rules-that-must-not-break) is a security
-problem. For example:
+## What counts
+
+These are security problems, for example:
 
 - without `--permissive`, `restore` gives somebody more access than was recorded
 - a link or a replaced file makes it change something outside the tree
-- a broken snapshot is restored in part
+- a broken snapshot is restored in part, or `save` loses the old one without a complete new one
+- `save`, `diff` or `dump` changes a file or its metadata, or `restore` deletes a file
 
-These are known limits, not security problems:
+If you are not sure, report it privately anyway.
 
-- A snapshot decides about access and owners. Applying one from somebody else means
-  trusting them. Look at `metastore diff` first.
-- Metastore notices files that are replaced while it runs, but cannot prevent every
-  mix-up.
-- Everyone who can read the snapshot sees the names and modes in it.
+What the manual says under [Before you rely on it](docs/manual.md#before-you-rely-on-it) is known, and no security problem.

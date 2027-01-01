@@ -6,8 +6,7 @@ Git repository, [tree.jsonl](../examples/tree.jsonl) nearly every field and
 [exclude.jsonl](../examples/exclude.jsonl) only a header. The tests read and
 rewrite each of them.
 
-The first line is the header. Every other line is one path. Three rules say how
-to read them:
+The first line is the header. Every other line is one path, read like this:
 
 1. What is on a line gets restored.
 2. What `fields` names but a line does not have, the file does not have either,
@@ -117,7 +116,7 @@ The first line of the snapshot can say who is who:
 - Each list has all names of one account. A name with `\` is one of Windows. An
   account can only be in one list.
 - It is in the snapshot and not an option, because the Git hooks run plain
-  `metastore restore`. Everyone who shares the snapshot therefore shares the list.
+  `metastore restore`. So everyone who shares the snapshot shares the list.
 - Users and groups are apart, as Unix can have one of each with the same name.
 - The recorded name counts first, then another one that exists here, and the
   number last. If several exist with different numbers, the owner is not changed
