@@ -32,7 +32,7 @@ main() {
         Linux\ x86_64) name=linux-x86_64 ;;
         Linux\ aarch64) name=linux-aarch64 ;;
         Darwin\ arm64) name=macos-aarch64 ;;
-        FreeBSD\ amd64) name=freebsd$(uname -r | cut -d . -f 1)-x86_64 ;;
+        FreeBSD\ amd64) name=freebsd-x86_64 ;;
         OpenBSD\ amd64) name=openbsd$(uname -r)-x86_64 ;;
         DragonFly\ x86_64) name=dragonfly$(uname -r | cut -d - -f 1)-x86_64 ;;
         *) die "there is no download for $system. Build it from source instead." ;;

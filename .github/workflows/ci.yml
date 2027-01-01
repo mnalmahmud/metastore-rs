@@ -119,13 +119,16 @@ jobs:
           done
 
   macos:
-    name: macos (${{ matrix.os }})
+    name: macos (${{ matrix.version }})
     needs: checks
     if: needs.checks.outputs.macos == 'true'
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-26, xcode-27] # the last one is macOS 27
+        include:
+          - { version: 15, os: macos-15 }
+          - { version: 26, os: macos-26 }
+          - { version: 27, os: xcode-27 } # GitHub's name for it
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -136,16 +139,16 @@ jobs:
       - *root
 
   windows:
-    name: windows (${{ matrix.os }})
+    name: windows (${{ matrix.name }})
     needs: checks
     if: needs.checks.outputs.windows == 'true'
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { arch: x86_64, os: windows-2022 }
-          - { arch: x86_64, os: windows-2025 }
-          - { arch: aarch64, os: windows-11-arm }
+          - { name: x86_64 2022, arch: x86_64, os: windows-2022 }
+          - { name: x86_64 2025, arch: x86_64, os: windows-2025 }
+          - { name: aarch64, arch: aarch64, os: windows-11-arm }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -187,7 +190,7 @@ jobs:
           check \\localhost\share @('--skip', 'junction', '--skip', 'names_never_leave', '--skip', 'a_file_in_use')
 
   bsd:
-    name: bsd (${{ matrix.bsd }} ${{ matrix.version }})
+    name: bsd (${{ matrix.name }})
     needs: checks
     if: needs.checks.outputs.bsd == 'true'
     strategy:
@@ -195,16 +198,20 @@ jobs:
       matrix:
         include:
           - bsd: freebsd
+            name: freebsd 14
             version: '14.5'
             install: pkg install -y rust git
           - bsd: freebsd
+            name: freebsd 15
             version: '15.2'
             install: pkg install -y rust git
           - bsd: openbsd
+            name: openbsd
             version: '8.0'
             # The image's own server is slow from here.
             install: env PKG_PATH=https://cdn.openbsd.org/pub/OpenBSD/%v/packages/%a/ pkg_add -I rust rust-clippy git
           - bsd: dragonflybsd
+            name: dragonflybsd
             version: '6.4.2'
             # Without the upgrade, the image's old OpenSSL stays, and cargo needs a newer one.
             install: pkg upgrade -y && sudo pkg install -y rust git
