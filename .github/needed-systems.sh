@@ -9,7 +9,7 @@ untested=(':!*.md' ':!.github/ISSUE_TEMPLATE' ':!.github/aur' ':!.github/hooks'
     ':!.github/workflows/release.yml' ':!install.ps1' ':!install.sh')
 linux=(':!src/linux*' ':!tests/limits.rs' ':!tests/linux.rs' ':!tests/native/linux_*')
 bsd=(':!src/bsd*' ':!tests/native/freebsd*')
-windows=(':!src/windows*' ':!tests/windows.rs')
+windows=(':!src/windows*' ':!tests/native/windows*' ':!tests/windows.rs')
 unix=(':!src/unix*' ':!tests/commands.rs' ':!tests/common' ':!tests/data' ':!tests/git.rs'
     ':!tests/hooks.rs' ':!tests/library.rs' ':!tests/signals.rs' ':!tests/native/root.sh')
 base=$1

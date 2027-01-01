@@ -146,7 +146,7 @@ A line can have both `perms` for Unix and `windows_perms` for Windows. Each syst
 
 - `ci.yml` tests pull requests. GitHub only lets commits into `main` after its check `passed` succeeded for them, so nothing runs on `main` itself.
 - It skips the systems that a change cannot reach: `src/windows` is only tested on Windows, and texts only get the quick checks. `bash .github/needed-systems.sh main` says which ones your commits need. That script lists what each system can skip, and a file that it does not name is tested everywhere. If another system starts to use a listed file, take it off.
-- Every system lints and runs `cargo check-all`. The Unix systems also run `tests/native/root.sh`, and Windows runs as administrator. Other filesystems are tested on Linux, FreeBSD and x86-64 Windows, and security labels on x86-64 Linux and FreeBSD.
+- Every system lints and runs `cargo check-all`. The Unix systems also run `tests/native/root.sh`, and Windows runs as administrator. On Server 2025, `tests/native/windows_user.ps1` runs its tests again as an ordinary user. Other filesystems are tested on Linux, FreeBSD and x86-64 Windows, and security labels on x86-64 Linux and FreeBSD.
 - `release.yml` builds tags, and does not test again.
 - Once a problem in one of our libraries is known, every pull request fails until it is [updated](#updates).
 
