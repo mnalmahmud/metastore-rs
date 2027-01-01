@@ -6,6 +6,7 @@ use crate::{
     binding::{Evidence, Observation},
     native::{self, change_mode, observe},
     permissions::ACCESS,
+    report::{Level, notice},
     rules,
     signals::Interrupts,
 };
@@ -118,7 +119,11 @@ impl Drop for Candidate<'_> {
         if self.verify().is_ok()
             && let Err(e) = native::remove_file(self.parent, &self.name)
         {
-            crate::report::notice!("warning: cannot remove a temporary file: {e}");
+            notice(
+                Level::Warning,
+                None,
+                format_args!("cannot remove a temporary file: {e}"),
+            );
         }
     }
 }
@@ -321,9 +326,10 @@ impl Destination {
             let old = observe(&old)?.1;
             if protected && meta.uid == 0 && old.uid != 0 {
                 // As for a first save, only root may see what only root can read.
-                crate::report::notice!(
-                    "warning: {}: now belongs to root, as it says what only root may see",
-                    crate::snapshot::display(&self.name)
+                notice(
+                    Level::Warning,
+                    Some(&self.name),
+                    "now belongs to root, as it says what only root may see",
                 );
             } else if (meta.uid, meta.gid) != (old.uid, old.gid) {
                 // The candidate is still empty and private.

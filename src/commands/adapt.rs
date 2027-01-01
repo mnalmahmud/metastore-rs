@@ -10,7 +10,8 @@ use crate::{
 pub(super) fn local_intent(entry: &mut Entry, path: &Path, report: bool) {
     let unsupported = |key: &str| {
         if report {
-            crate::report::notice!("warning: {}: {key}: not supported here", display(path));
+            let text = format_args!("{key}: not supported here");
+            notice(Level::Warning, Some(path), text);
         }
     };
     let kind = entry.kind;
@@ -282,10 +283,8 @@ pub(super) fn project_permissions(
     };
     if !direct_audit && policy.audit.is_some() {
         if verbose {
-            crate::report::notice!(
-                "warning: {}: perms: audit and alarm rules not supported here",
-                display(p)
-            );
+            let text = "perms: audit and alarm rules not supported here";
+            notice(Level::Warning, Some(p), text);
         }
         policy.audit = None;
         if policy.classes.is_none() && policy.access.is_none() {

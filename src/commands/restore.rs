@@ -353,10 +353,8 @@ impl<'a> Run<'a> {
                     continue;
                 }
                 if self.verbose && group.links > group.seen {
-                    crate::report::notice!(
-                        "warning: {}: other names of this file get the same metadata",
-                        display(p)
-                    )
+                    let text = "other names of this file get the same metadata";
+                    notice(Level::Warning, Some(p), text);
                 }
             }
             let recorded = self.load(p)?;
@@ -499,9 +497,8 @@ impl<'a> Run<'a> {
             return Ok(vec![]);
         }
         if tree.existing_only || tree.conflicted || blocked {
-            crate::report::notice!(
-                "warning: --prune removed nothing, because not everything can be restored"
-            );
+            let text = "--prune removed nothing, because not everything can be restored";
+            notice(Level::Warning, None, text);
             return Ok(vec![]);
         }
         tree.check_selection()?;

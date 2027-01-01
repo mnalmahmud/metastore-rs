@@ -5,7 +5,7 @@ How we change the code, and what it does not show. [CONTRIBUTING.md](CONTRIBUTIN
 ## Code
 
 - The library never prints, uses the current folder or takes over signals, as other programs use it too. Only `main.rs` reads options and prints.
-- Report with `notice!` or `Summary`: `error: PATH: PROPERTY: REASON` if something was not done, else `warning: …`. Print nothing if all went well.
+- Report with `notice` or `Summary`, and give the path on its own: programs read it. It is shown as `error: PATH: PROPERTY: REASON` if something was not done, else `warning: …`. Print nothing if all went well.
 - If this system cannot hold a value, return `Unsupported`, which is no failure.
 - First look whether we already have it. `grep -rm2 '^//!' src` says what each file is for.
 - Do not add code for older snapshots.
@@ -49,7 +49,7 @@ Commits follow [Conventional Commits](https://www.conventionalcommits.org/en/v1.
 
 ### Output
 
-- `notice!` reaches the caller through a listener of each thread. A worker thread has none, so it returns its notices.
+- `notice` reaches the caller through a listener of each thread. A worker thread has none, so it returns its notices.
 - `diff` prints what `restore` planned, not a comparison of two texts. Files that are not recorded are only mentioned, and never change its exit code. A value that cannot be read back is only shown as `unknown`.
 
 ### Snapshot

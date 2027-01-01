@@ -10,7 +10,7 @@ use crate::{
     identity::Role,
     native::Object,
     perms::Perms,
-    report::Component,
+    report::{Component, Level, Message},
     snapshot::{Entries, display},
 };
 use serde::{Serialize, Serializer};
@@ -74,7 +74,7 @@ impl Difference {
     }
     /// What restore would say about a path that it cannot bring back: it only
     /// creates folders, and never replaces anything.
-    pub fn problem(&self) -> Option<String> {
+    pub fn problem(&self) -> Option<Message> {
         let kind = |v: &Option<Value>| Kind::deserialize(v.as_ref()?).ok();
         let saved = kind(&self.saved)?;
         let reason = match self.property {
@@ -82,7 +82,7 @@ impl Difference {
             "type" => misplaced(saved, kind(&self.now)),
             _ => return None,
         };
-        Some(format!("{}: {reason}", display(&self.path)))
+        Some(Message::new(Level::Error, Some(&self.path), reason))
     }
 }
 

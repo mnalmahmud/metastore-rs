@@ -1,7 +1,59 @@
 //! What the user is told about changes and refusals.
 #![forbid(unsafe_code)]
 use crate::snapshot::display;
-use std::{cell::RefCell, path::Path, sync::Arc};
+use std::{
+    cell::RefCell,
+    fmt,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+/// Something worth telling the user. It is shown as `PATH: TEXT`, without the level.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Message {
+    /// Whether something was not done.
+    pub level: Level,
+    /// The file it is about, relative to the top of the tree. `None` if it is about
+    /// none or several. With [`crate::Metastore::verbose`], each file gets its own.
+    pub path: Option<PathBuf>,
+    /// What there is to say, in one line.
+    pub text: String,
+}
+/// How bad a [`Message`] is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Level {
+    /// Something was not done.
+    Error,
+    /// Anything else.
+    Warning,
+}
+impl Message {
+    pub(crate) fn new(level: Level, path: Option<&Path>, text: impl fmt::Display) -> Self {
+        Self {
+            level,
+            path: path.map(Into::into),
+            text: text.to_string(),
+        }
+    }
+}
+impl fmt::Display for Message {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(path) = &self.path {
+            write!(f, "{}: ", display(path))?;
+        }
+        f.write_str(&self.text)
+    }
+}
+impl fmt::Display for Level {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Error => "error",
+            Self::Warning => "warning",
+        })
+    }
+}
 /// Who may do what others may not.
 pub const ROOT: &str = if cfg!(windows) {
     "an administrator"
@@ -48,7 +100,7 @@ impl Component {
 #[error("{0}")]
 pub struct Incomplete(pub String);
 
-type Listener = Arc<dyn Fn(&str) + Send + Sync>;
+pub type Listener = Arc<dyn Fn(Message) + Send + Sync>;
 thread_local! {
     // Cleanup code also has something to say and has no caller to tell.
     // Worker threads return their notices, so one per command is enough.
@@ -64,17 +116,13 @@ impl Drop for Listening {
         LISTENER.set(self.0.take());
     }
 }
-pub fn diagnostic(args: std::fmt::Arguments<'_>) {
+/// Tell the caller at once. [`Summary`] is for what many files can have.
+pub fn notice(level: Level, path: Option<&Path>, text: impl fmt::Display) {
     let listener = LISTENER.with_borrow(Clone::clone);
     if let Some(listener) = listener {
-        listener(&args.to_string());
+        listener(Message::new(level, path, text));
     }
 }
-/// Starts with `error: ` or `warning: `, like the messages of [`Summary`].
-macro_rules! notice {
-    ($($arg:tt)*) => { crate::report::diagnostic(format_args!($($arg)*)) };
-}
-pub(crate) use notice;
 
 #[derive(Clone, Copy)]
 pub enum Stage {
@@ -131,7 +179,7 @@ pub struct Problem {
     message: String,
 }
 impl Problem {
-    pub fn new(component: Component, reason: impl std::fmt::Display) -> Self {
+    pub fn new(component: Component, reason: impl fmt::Display) -> Self {
         Self {
             component,
             message: format!("{}: {reason}", component.label()),
@@ -152,8 +200,8 @@ impl Problem {
         }
     }
 }
-impl std::fmt::Display for Problem {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for Problem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.message)
     }
 }
@@ -161,30 +209,28 @@ impl std::fmt::Display for Problem {
 /// Count identical messages and print each once, even on an early return.
 /// A single file is named. More are named only in verbose mode.
 pub struct Summary {
-    /// `error` for what was not done, `warning` for anything else.
-    level: &'static str,
+    level: Level,
     verbose: bool,
     /// For each message, how many files there are and the last one.
-    groups: RefCell<std::collections::BTreeMap<String, (usize, String)>>,
+    groups: RefCell<std::collections::BTreeMap<String, (usize, PathBuf)>>,
 }
 impl Summary {
-    pub fn new(level: &'static str, verbose: bool) -> Self {
+    pub fn new(level: Level, verbose: bool) -> Self {
         Self {
             level,
             verbose,
             groups: Default::default(),
         }
     }
-    pub fn add(&self, path: &Path, message: impl std::fmt::Display) {
+    pub fn add(&self, path: &Path, message: impl fmt::Display) {
         if self.verbose {
-            return notice!("{}: {}: {message}", self.level, display(path));
+            return notice(self.level, Some(path), message);
         }
         let mut groups = self.groups.borrow_mut();
         let (count, last) = groups.entry(message.to_string()).or_default();
-        let path = display(path);
         // The same file can have the same problem in more than one place.
-        if *count == 0 || *last != path {
-            (*count, *last) = (*count + 1, path);
+        if *count == 0 || last != path {
+            (*count, *last) = (*count + 1, path.into());
         }
     }
 }
@@ -193,31 +239,31 @@ impl Drop for Summary {
         let level = self.level;
         for (message, (count, path)) in self.groups.get_mut() {
             if *count == 1 {
-                notice!("{level}: {path}: {message}");
+                notice(level, Some(path), message);
             } else {
-                notice!("{level}: {count} files: {message}");
+                notice(level, None, format_args!("{count} files: {message}"));
             }
         }
     }
 }
 pub struct Failures {
     messages: Summary,
-    paths: std::collections::HashSet<std::path::PathBuf>,
+    paths: std::collections::HashSet<PathBuf>,
 }
 impl Failures {
     pub fn new(verbose: bool) -> Self {
         Self {
-            messages: Summary::new("error", verbose),
+            messages: Summary::new(Level::Error, verbose),
             paths: Default::default(),
         }
     }
-    pub fn record(&mut self, path: &Path, stage: Stage, reason: impl std::fmt::Display) {
+    pub fn record(&mut self, path: &Path, stage: Stage, reason: impl fmt::Display) {
         self.add(path, format_args!("{}: {reason}", stage.label()));
     }
     pub fn problem(&mut self, path: &Path, problem: &Problem) {
         self.add(path, problem);
     }
-    pub fn add(&mut self, path: &Path, message: impl std::fmt::Display) {
+    pub fn add(&mut self, path: &Path, message: impl fmt::Display) {
         self.messages.add(path, message);
         self.paths.insert(path.into());
     }

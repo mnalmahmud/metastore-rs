@@ -7,7 +7,9 @@
 //! ```no_run
 //! use metastore::{ErrorKind, Metastore, Restore};
 //!
-//! let etc = Metastore::new("/etc", |message| eprintln!("{message}"));
+//! let etc = Metastore::new("/etc", |message| {
+//!     eprintln!("{}: {message}", message.level)
+//! });
 //! etc.save(&[])?;
 //! etc.diff(&[], Restore::default(), |difference| {
 //!     println!("{} {}", difference.path.display(), difference.property);
@@ -98,6 +100,7 @@ use std::{
 };
 
 pub use difference::Difference;
+pub use report::{Level, Message};
 pub use show::Report;
 pub use signals::Interrupts;
 
@@ -122,7 +125,7 @@ pub struct Metastore {
     pub accounts: Option<PathBuf>,
     /// Report every affected path and unsupported property.
     pub verbose: bool,
-    messages: Arc<dyn Fn(&str) + Send + Sync>,
+    messages: report::Listener,
 }
 
 /// How [`Metastore::restore`] restores.
@@ -147,10 +150,12 @@ pub struct Outcome {
 }
 
 impl Metastore {
-    /// `messages` receives everything worth telling the user, one line at a
-    /// time. It starts with `error: ` if something was not done, and otherwise
-    /// with `warning: `. Errors do not repeat it, so do not discard it.
-    pub fn new(dir: impl Into<PathBuf>, messages: impl Fn(&str) + Send + Sync + 'static) -> Self {
+    /// `messages` receives everything worth telling the user. Errors do not repeat
+    /// it, so do not discard it.
+    pub fn new(
+        dir: impl Into<PathBuf>,
+        messages: impl Fn(Message) + Send + Sync + 'static,
+    ) -> Self {
         Self {
             dir: dir.into(),
             file: ".metadata".into(),

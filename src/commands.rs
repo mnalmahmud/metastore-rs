@@ -11,6 +11,7 @@ use crate::{
     fields::Fields,
     identity::resolve,
     native::*,
+    report::{Level, notice},
     selection::{self, Index},
     snapshot::*,
     spelling::Spellings,
@@ -78,9 +79,8 @@ fn membership(h: &mut Header, dir: &Path, first: bool, save: bool) -> Result<Ind
         if save {
             return Err("the snapshot is for a Git repository, but this is none".into());
         }
-        crate::report::notice!(
-            "warning: not in a Git repository, so files that are gone are not mentioned"
-        );
+        let text = "not in a Git repository, so files that are gone are not mentioned";
+        notice(Level::Warning, None, text);
     }
     Ok(index)
 }
@@ -118,7 +118,7 @@ pub fn run(m: &Metastore, paths: &[PathBuf], task: Task, invalid: &mut bool) -> 
     if input.is_none() && !live && !save {
         return Err(format!("no {shown} here, run `metastore save` first").into());
     }
-    let notes = crate::report::Summary::new("warning", m.verbose);
+    let notes = crate::report::Summary::new(Level::Warning, m.verbose);
     let (mut h, mut entries) = match input {
         // Only wrong contents make it invalid.
         Some(data) => {

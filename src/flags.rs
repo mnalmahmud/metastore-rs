@@ -7,7 +7,7 @@ use crate::{
     entry::Flags,
     flag_bits::{self as bits, APPEND, FLAGS, IMMUTABLE},
     native::Object,
-    report::{ROOT, Unsupported, denied, unsupported},
+    report::{Level, ROOT, Unsupported, denied, notice, unsupported},
 };
 pub use bits::{PROJECT_INHERIT, projects};
 use std::{fs::File, io};
@@ -224,7 +224,8 @@ impl Restore {
 impl Drop for Restore {
     fn drop(&mut self) {
         if let Err(err) = self.finish() {
-            crate::report::notice!("error: cannot set the protecting flags again: {err}");
+            let text = format_args!("cannot set the protecting flags again: {err}");
+            notice(Level::Error, None, text);
         }
     }
 }

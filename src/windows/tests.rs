@@ -204,7 +204,9 @@ impl Tree {
         self.0.path().join(name)
     }
     fn metastore(&self) -> Metastore {
-        Metastore::new(self.0.path(), |message| println!("{message}"))
+        Metastore::new(self.0.path(), |message| {
+            println!("{}: {message}", message.level)
+        })
     }
     fn save(&self) -> Result<()> {
         self.metastore().save(&[])?;

@@ -6,7 +6,7 @@ use crate::{
     effect::Effect,
     native::{Object, attribute, change_mode},
     permissions::ACCESS,
-    report::denied,
+    report::{Level, denied, notice},
 };
 use std::{fs::File, os::unix::fs::MetadataExt};
 
@@ -41,7 +41,8 @@ impl Drop for Restore {
         if self.active
             && let Err(e) = self.finish()
         {
-            crate::report::notice!("error: cannot take back temporary access: {e}")
+            let text = format_args!("cannot take back temporary access: {e}");
+            notice(Level::Error, None, text);
         }
     }
 }

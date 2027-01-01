@@ -2,7 +2,7 @@
 #![cfg(unix)]
 mod common;
 use common::Tree;
-use metastore::{ErrorKind, Interrupts, Metastore, Restore};
+use metastore::{ErrorKind, Interrupts, Level, Message, Metastore, Restore};
 use serde_json::json;
 use std::{
     sync::{Arc, Mutex},
@@ -13,9 +13,9 @@ use std::{
 fn library_works_on_any_directory_and_reports_to_its_caller() {
     // The working directory of the process stays elsewhere.
     let t = Tree::new();
-    let heard = Arc::new(Mutex::new(Vec::<String>::new()));
+    let heard = Arc::new(Mutex::new(Vec::<Message>::new()));
     let listener = heard.clone();
-    let mut m = Metastore::new(t.0.path(), move |s| listener.lock().unwrap().push(s.into()));
+    let mut m = Metastore::new(t.0.path(), move |s| listener.lock().unwrap().push(s));
     // The folder and the file in it.
     let saved = m.save(&[]).unwrap();
     assert_eq!((saved.entries, saved.changed), (2, 2));
@@ -63,11 +63,13 @@ fn library_works_on_any_directory_and_reports_to_its_caller() {
     let err = m.restore(&[], Restore::default()).unwrap_err();
     assert_eq!(err.kind(), ErrorKind::Incomplete);
     // FreeBSD also names the attributes that only root may read.
-    let missing = "error: item: missing";
-    assert!(
-        heard.lock().unwrap().iter().any(|s| s == missing),
-        "{heard:?}"
-    );
+    let missing = |m: &Message| m.path.as_deref() == Some("item".as_ref()) && m.text == "missing";
+    {
+        let heard = heard.lock().unwrap();
+        let found = heard.iter().find(|m| missing(m)).expect("not named");
+        assert_eq!(found.level, Level::Error);
+        assert_eq!(found.to_string(), "item: missing");
+    }
     fn shared<T: Send + Sync>(_: &T) {}
     shared(&m);
     let err = m.restore(&["typo".into()], Restore::default()).unwrap_err();

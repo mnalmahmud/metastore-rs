@@ -68,7 +68,7 @@ impl Tree {
             if save {
                 return Err(format!("{}: merge conflict", display(name)).into());
             }
-            crate::report::notice!("error: {}: merge conflict, left out", display(name));
+            notice(Level::Error, Some(name), "merge conflict, left out");
             self.conflicted = true;
         }
         Ok(())
@@ -199,10 +199,8 @@ impl Tree {
                     return Err(Closed(p.into()).into());
                 }
                 self.retained.borrow_mut().insert(p.to_owned(), id);
-                crate::report::notice!(
-                    "warning: {}: permission denied, keeping what was saved",
-                    display(p)
-                );
+                let text = "permission denied, keeping what was saved";
+                notice(Level::Warning, Some(p), text);
                 Ok(())
             },
             |p| {
@@ -601,14 +599,13 @@ pub(super) fn reconcile(
     // Those lines change too.
     let narrowed = narrowed.get();
     if narrowed != 0 {
-        crate::report::notice!(
-            "warning: {narrowed} {} what `fields` no longer lists",
-            if narrowed == 1 {
-                "file loses"
-            } else {
-                "files lose"
-            }
-        );
+        let files = if narrowed == 1 {
+            "file loses"
+        } else {
+            "files lose"
+        };
+        let text = format_args!("{narrowed} {files} what `fields` no longer lists");
+        notice(Level::Warning, None, text);
     }
     let added = new.keys().filter(|p| !old.contains_key(p)).count();
     let gone = old.keys().filter(|p| !new.contains_key(p)).count();

@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 mod hooks;
 use clap::{Args as Options, CommandFactory, Parser, Subcommand};
-use metastore::{ErrorKind, Interrupts, Metastore, Report};
+use metastore::{ErrorKind, Interrupts, Level, Metastore, Report};
 use std::{
     io::{self, Write},
     path::{Path, PathBuf},
@@ -114,16 +114,14 @@ impl From<Changes> for metastore::Restore {
         }
     }
 }
-/// Every message starts with `error:` or `warning:`, which gets a colour.
-fn notice(message: &str) {
-    let (level, text) = message.split_once(' ').unwrap_or((message, ""));
+fn notice(level: Level, text: impl std::fmt::Display) {
     let colour = match level {
-        "error:" => anstyle::AnsiColor::Red,
+        Level::Error => anstyle::AnsiColor::Red,
         _ => anstyle::AnsiColor::Yellow,
     };
     let style = colour.on_default().bold();
     // A closed diagnostic stream must never panic or replace the original error.
-    let _ = writeln!(anstream::stderr().lock(), "{style}{level}{style:#} {text}");
+    let _ = writeln!(anstream::stderr().lock(), "{style}{level}:{style:#} {text}");
 }
 fn main() -> ExitCode {
     let args = Args::parse();
@@ -136,7 +134,7 @@ fn main() -> ExitCode {
         Err((message, invalid)) => {
             // What could not be done was already said, path by path.
             if let Some(message) = message {
-                notice(&format!("error: {message}"));
+                notice(Level::Error, message);
             }
             if invalid { 2 } else { failure }.into()
         }
@@ -171,7 +169,7 @@ fn run(args: Args) -> Result<bool, (Option<String>, bool)> {
         kind => (Some(err.to_string()), kind == ErrorKind::Invalid),
     };
     let _handlers = Interrupts::install().map_err(failed)?;
-    let mut metastore = Metastore::new(".", notice);
+    let mut metastore = Metastore::new(".", |message| notice(message.level, message));
     metastore.file = args.file;
     metastore.accounts = args.accounts;
     metastore.verbose = args.verbose;
@@ -215,7 +213,7 @@ fn run(args: Args) -> Result<bool, (Option<String>, bool)> {
                 }
                 differs = true;
                 match found.problem() {
-                    Some(reason) => notice(&format!("error: {reason}")),
+                    Some(problem) => notice(problem.level, problem),
                     None => report.add(found)?,
                 }
                 Ok(())

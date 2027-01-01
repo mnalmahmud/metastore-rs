@@ -207,7 +207,7 @@ mod tests {
             &Entries::new(),
             &SystemAccounts::default(),
             Fields::wanted(false),
-            &crate::report::Summary::new("warning", false),
+            &crate::report::Summary::new(crate::report::Level::Warning, false),
         );
         assert!(
             result
@@ -246,7 +246,7 @@ mod tests {
             &Entries::new(),
             &SystemAccounts::default(),
             Fields::wanted(false),
-            &crate::report::Summary::new("warning", false),
+            &crate::report::Summary::new(crate::report::Level::Warning, false),
         )?;
         let serial = capture(
             &root,
@@ -255,7 +255,7 @@ mod tests {
             &Entries::new(),
             &SystemAccounts::default(),
             Fields::wanted(false),
-            &crate::report::Summary::new("warning", false),
+            &crate::report::Summary::new(crate::report::Level::Warning, false),
         )?;
         assert!(parallel.keys().eq(serial.keys()));
         for p in parallel.keys() {
