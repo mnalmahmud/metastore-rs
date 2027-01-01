@@ -170,12 +170,8 @@ jobs:
       matrix:
         include: # the versions are those in ci.yml
           - bsd: freebsd
-            name: freebsd14-x86_64
-            version: '14.5'
-            install: pkg install -y rust
-          - bsd: freebsd
-            name: freebsd15-x86_64
-            version: '15.2'
+            name: freebsd-x86_64
+            version: '14.5' # the oldest, as newer ones also run its program
             install: pkg install -y rust
           - bsd: openbsd
             name: openbsd8.0-x86_64
