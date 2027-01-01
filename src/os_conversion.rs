@@ -7,7 +7,7 @@ use crate::bytes::Name;
 use crate::{
     Result,
     identity::{Identity, Sid},
-    policy::{Action, Controls, Inherit, Operations, Permissions, Rule, Special, Subject},
+    permissions::{Action, Controls, Inherit, Operations, Permissions, Rule, Special, Subject},
 };
 
 /// Whether this is an account that someone made. Names of built-in ones, such as
@@ -150,7 +150,7 @@ pub fn to_unix(
         special: live & 0o7000,
         ..Permissions::rules(rows)
     };
-    let policy = crate::translation::project(&ordered, kind, permissive)?;
+    let policy = crate::simplify::simplified(&ordered, kind, permissive)?;
     Ok(Some((policy, left_out)))
 }
 /// Permissions of Unix without ordered rules.
@@ -167,7 +167,7 @@ pub fn plain(v: &Permissions, dir: bool, permissive: bool) -> Result<Permissions
     } else {
         crate::entry::Kind::File
     };
-    crate::translation::project(&v, kind, permissive)
+    crate::simplify::simplified(&v, kind, permissive)
 }
 fn rule(subject: Subject, action: Action, operations: Operations, inherit: Inherit) -> Rule {
     Rule {
@@ -269,10 +269,10 @@ pub fn to_windows(
     let mut group = both.map(|c| c.base >> 3 & c.mask.unwrap_or(7));
     let mut others = both.map(|c| c.base & 7);
     let mut left_out = false;
-    let mut named: Vec<(&crate::policy::Grant, _, _)> = vec![];
+    let mut named: Vec<(&crate::permissions::Grant, _, _)> = vec![];
     for grant in access.grants.iter().chain(&later.grants) {
         let same =
-            |g: &&crate::policy::Grant| g.group == grant.group && g.id.key() == grant.id.key();
+            |g: &&crate::permissions::Grant| g.group == grant.group && g.id.key() == grant.id.key();
         let root = !grant.group && grant.id.number() == Some(0);
         if root || named.iter().any(|(g, ..)| same(g)) {
             continue;
@@ -311,7 +311,7 @@ pub fn to_windows(
     // Somebody who is only named in the other half can be in one of these groups.
     for (grant, bits, _) in &mut named {
         let same =
-            |g: &crate::policy::Grant| g.group == grant.group && g.id.key() == grant.id.key();
+            |g: &crate::permissions::Grant| g.group == grant.group && g.id.key() == grant.id.key();
         for n in 0..2 {
             if !both[n].grants.iter().any(same) {
                 left_out |= bits[n] & !others[n] != 0;
@@ -400,7 +400,7 @@ pub fn to_windows(
         Controls::CLOSED
     };
     let policy = Permissions {
-        access: Some(crate::policy::Rules { rows, controls }),
+        access: Some(crate::permissions::Rules { rows, controls }),
         ..Permissions::default()
     };
     Ok((policy, left_out))
@@ -437,7 +437,7 @@ pub fn enters(folder: &crate::entry::Entry, group: bool, id: &Identity) -> bool 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::perms::sample::{self, unix as policy};
+    use crate::perms_json::sample::{self, unix as policy};
     use serde_json::{Value, json};
     /// Letters for the main rights of each rule, without administrators.
     fn shown(v: &Permissions) -> Vec<String> {
@@ -721,11 +721,7 @@ mod tests {
             let grants = v.classes.unwrap().grants;
             let given = grants.iter().fold(0, |all, g| all | g.allow);
             // Some systems have no rules for a single user.
-            let allow = if crate::translation::MODE_ONLY {
-                0
-            } else {
-                allow
-            };
+            let allow = if crate::simplify::MODE_ONLY { 0 } else { allow };
             assert_eq!(given, allow, "{kind}");
         }
 

@@ -6,7 +6,7 @@ use crate::{
     attributes::Attributes,
     fields::Fields,
     identity::{Identity, Role},
-    policy::Permissions,
+    permissions::Permissions,
     relpath::RelPath,
     security::Security,
     time::Time,
@@ -74,7 +74,7 @@ impl Kind {
     }
     /// Whether it can have a POSIX access list here.
     pub(crate) fn lists(self) -> bool {
-        self.detailed() && !crate::translation::MODE_ONLY
+        self.detailed() && !crate::simplify::MODE_ONLY
     }
 }
 /// Every observed flag, including the clear ones.

@@ -12,16 +12,16 @@ pub fn require_handles(root: &std::fs::File, count: usize) -> io::Result<()> {
     Ok(())
 }
 /// Allow for spools and publication.
-const RESERVED: usize = 4;
+const RESERVED_HANDLES: usize = 4;
 /// The object, its readable view and account lookup.
-const PER_WORKER: usize = 4;
-const WORKERS: usize = 4;
+const HANDLES_PER_WORKER: usize = 4;
+const MAX_WORKERS: usize = 4;
 fn worker_slots(free: usize, cpus: usize) -> usize {
-    let slots = free.saturating_sub(RESERVED) / PER_WORKER;
-    cpus.min(slots.clamp(1, WORKERS))
+    let slots = free.saturating_sub(RESERVED_HANDLES) / HANDLES_PER_WORKER;
+    cpus.min(slots.clamp(1, MAX_WORKERS))
 }
 pub fn workers(root: &std::fs::File) -> usize {
-    let wanted = RESERVED + WORKERS * PER_WORKER;
+    let wanted = RESERVED_HANDLES + MAX_WORKERS * HANDLES_PER_WORKER;
     let held: Vec<_> = (0..wanted).map_while(|_| root.try_clone().ok()).collect();
     worker_slots(
         held.len(),

@@ -42,7 +42,7 @@ pub fn ignored(rules: &Patterns, path: &Path, directory: bool) -> bool {
 }
 /// Ignore rules compiled during one pass. A new cache reads them again.
 #[derive(Default)]
-pub struct Rules {
+pub struct IgnoreRules {
     shared: Option<Vec<Patterns>>,
     top: Option<File>,
     own: HashMap<PathBuf, Option<Patterns>>,
@@ -54,7 +54,7 @@ pub enum Discovery {
     Membership,
 }
 #[derive(PartialEq, Eq, Debug, Default)]
-pub struct Index {
+pub struct GitIndex {
     pub active: bool,
     here: PathBuf,
     discovery: Discovery,
@@ -96,7 +96,7 @@ pub fn lock_location(dir: &Path, name: &OsStr) -> Result<(PathBuf, PathBuf)> {
     sibling.push(".lock");
     Ok((dir.to_owned(), sibling.into()))
 }
-impl Index {
+impl GitIndex {
     pub fn read(here: &Path, discovery: Discovery) -> Result<Self> {
         let repo = match gix::ThreadSafeRepository::discover_with_environment_overrides(here) {
             Ok(r) => r.to_thread_local(),
@@ -294,7 +294,7 @@ impl Index {
     }
     /// Whether Git never looks inside this untracked directory, because it
     /// is ignored or belongs to another repository.
-    pub fn closed_directory(&self, p: &Path, cache: &mut Rules) -> Result<bool> {
+    pub fn git_never_enters(&self, p: &Path, cache: &mut IgnoreRules) -> Result<bool> {
         if !self.active || p == Path::new(".") {
             return Ok(false);
         }
@@ -336,7 +336,7 @@ impl Index {
             }
             let git = Path::new(".git");
             if native::parent(top, &parent.join(git))
-                .and_then(|dir| native::evidence_at(&dir, git))
+                .and_then(|dir| native::file_id_at(&dir, git))
                 .is_ok()
             {
                 return Ok(true);
@@ -354,7 +354,7 @@ impl Index {
     }
     /// Whether Git put a small file with the target here instead of a link, as it
     /// does on Windows by default.
-    pub fn stands_for_link(&self, p: &Path, live: &crate::binding::Observation) -> bool {
+    pub fn stands_for_link(&self, p: &Path, live: &crate::file_id::FileStat) -> bool {
         cfg!(windows) && live.is_file() && self.items.get(p).is_some_and(|e| e.mode == 0o120000)
     }
     pub fn conflicted_snapshot(&self, absolute: &Path) -> bool {
@@ -366,7 +366,7 @@ impl Index {
             .keys()
             .filter_map(move |path| path.strip_prefix(&base).ok())
     }
-    pub fn protected(&self, p: &Path) -> bool {
+    pub fn must_skip(&self, p: &Path) -> bool {
         if !self.conflicts.is_empty()
             && self
                 .root
@@ -385,7 +385,7 @@ impl Index {
         self.items.get(p).is_some_and(|e| e.sparse && !e.excluded)
     }
     pub fn tracked(&self, p: &Path) -> bool {
-        self.items.contains_key(p) && !self.protected(p)
+        self.items.contains_key(p) && !self.must_skip(p)
     }
     // Pruning protects every indexed subtree. Restore only needs
     // ancestors of entries still selected after sparse and local filters.
@@ -422,7 +422,7 @@ fn shared_rules(source: &Path) -> Result<Option<Patterns>> {
 /// pipe in place of a folder or a file at any time.
 fn own_rules(top: &File, root: &Path, folder: &Path) -> Result<Option<Patterns>> {
     let name = Path::new(".gitignore");
-    let look = |dir: File| Ok((native::evidence_at(&dir, name)?.kind, dir));
+    let look = |dir: File| Ok((native::file_id_at(&dir, name)?.kind, dir));
     let dir = match native::parent(top, &folder.join(name)).and_then(look) {
         Ok((kind, dir)) if Kind::from_mode(kind).is_ok_and(|kind| kind == Kind::File) => dir,
         Ok(_) => return Ok(None),

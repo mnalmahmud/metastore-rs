@@ -79,7 +79,7 @@ enum Action {
         #[arg(short = 'n', long)]
         dry_run: bool,
         #[command(flatten)]
-        options: Changes,
+        options: RestoreArgs,
     },
     /// Print the snapshot, or the metadata of files
     Dump {
@@ -97,7 +97,7 @@ enum Action {
     Completions { shell: clap_complete::Shell },
 }
 #[derive(Options)]
-struct Changes {
+struct RestoreArgs {
     /// Also remove empty folders that are not in the snapshot
     #[arg(long)]
     prune: bool,
@@ -108,8 +108,8 @@ struct Changes {
     #[arg(long, overrides_with = "restrictive")]
     permissive: bool,
 }
-impl From<Changes> for metastore::Restore {
-    fn from(options: Changes) -> Self {
+impl From<RestoreArgs> for metastore::RestoreOptions {
+    fn from(options: RestoreArgs) -> Self {
         // The last of the two wins, so only one of them is ever on.
         let mut restore = Self::default();
         restore.prune = options.prune;
@@ -252,7 +252,7 @@ fn act(args: Args, mut metastore: Metastore) -> Result<bool, Problem> {
             metastore.save(&paths)?;
         }
         Action::Diff { paths, quiet, json } => {
-            let options = metastore::Restore::default();
+            let options = metastore::RestoreOptions::default();
             let mut differs = false;
             let mut report = report(args.verbose);
             let result = metastore.read()?.diff(&paths, &options, |found| {

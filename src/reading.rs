@@ -1,7 +1,7 @@
 //! What a snapshot says, and what can be done with it.
 #![forbid(unsafe_code)]
 use crate::{
-    Difference, Error, Metastore, Outcome, Property, Restore, Result, commands,
+    Difference, Error, Metastore, Outcome, Property, RestoreOptions, Result, commands,
     entries::Entries,
     entry::Kind,
     fields::Fields,
@@ -162,10 +162,10 @@ impl Snapshot {
     /// Warn about files that everybody can write now:
     ///
     /// ```no_run
-    /// use metastore::{Metastore, Property, Restore, escape};
+    /// use metastore::{Metastore, Property, RestoreOptions, escape};
     ///
     /// let etc = Metastore::new("/etc", |warning| eprintln!("{warning}"));
-    /// etc.read()?.diff(&[], &Restore::default(), |difference| {
+    /// etc.read()?.diff(&[], &RestoreOptions::default(), |difference| {
     ///     // Such as `rw-rw-rw-`. With an access list, it would be an array.
     ///     let now = difference.now.as_ref().and_then(|mode| mode.as_str());
     ///     if difference.property == Property::Perms
@@ -185,7 +185,7 @@ impl Snapshot {
     pub fn diff(
         &self,
         paths: &[PathBuf],
-        options: &Restore,
+        options: &RestoreOptions,
         mut found: impl FnMut(Difference) -> io::Result<()>,
     ) -> std::result::Result<Outcome, Error> {
         self.tree
@@ -205,10 +205,10 @@ impl Snapshot {
     /// # Examples
     ///
     /// ```no_run
-    /// use metastore::{Metastore, Restore};
+    /// use metastore::{Metastore, RestoreOptions};
     ///
     /// let site = Metastore::new("/srv/www", |warning| eprintln!("{warning}"));
-    /// if let Err(err) = site.read()?.restore(&[], &Restore::default()) {
+    /// if let Err(err) = site.read()?.restore(&[], &RestoreOptions::default()) {
     ///     for failure in err.failures() {
     ///         eprintln!("{failure}");
     ///     }
@@ -224,7 +224,7 @@ impl Snapshot {
     pub fn restore(
         &self,
         paths: &[PathBuf],
-        options: &Restore,
+        options: &RestoreOptions,
     ) -> std::result::Result<Outcome, Error> {
         self.tree
             .call(|kind| commands::compare(self, paths, options, true, None, kind))
@@ -244,7 +244,7 @@ impl Snapshot {
     pub fn restore_with(
         &self,
         paths: &[PathBuf],
-        options: &Restore,
+        options: &RestoreOptions,
         mut changed: impl FnMut(Difference) -> io::Result<()>,
     ) -> std::result::Result<Outcome, Error> {
         self.tree

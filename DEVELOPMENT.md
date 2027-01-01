@@ -15,11 +15,11 @@ How we change the code, and what it does not show. [CONTRIBUTING.md](CONTRIBUTIN
 ### Structure
 
 - Code for one system goes into `src/linux`, `src/bsd`, which macOS shares, or `src/windows`, and code for every Unix into `src/unix`. All else is shared. What shared code calls in `native`, `rules`, `flag_bits` (the file `flags.rs`) or `xattrs` must exist for all three.
-- `diff` and `restore` share one plan, the `Effect`s: `restore` applies them, `diff` prints them. Never compare anything a second time for `diff`.
+- `diff` and `restore` share one plan, the `Change`s: `restore` applies them, `diff` prints them. Never compare anything a second time for `diff`.
 - In an `Entry`, a missing value means that nobody knows it. In a `Line`, its JSON, it means that the file has none, unless `unknown` names it. Mixing them up makes `restore` remove things.
 - `save` merges what it sees with the old snapshot (`reconcile` in `src/commands/tree.rs`), to keep what this system cannot hold.
 - `Entries` are in a temporary file because a tree can be huge. Load one at a time.
-- Reach objects through `Binding` and open handles, not by path: a path can follow a link that somebody just made.
+- Reach objects through `PathIds` and open handles, not by path: a path can follow a link that somebody just made.
 
 ### Checklist
 
@@ -85,7 +85,7 @@ Commits follow [Conventional Commits](https://www.conventionalcommits.org/en/v1.
 
 ## Windows
 
-The code is in `src/windows`. `src/foreign.rs` converts permissions and is tested everywhere.
+The code is in `src/windows`. `src/os_conversion.rs` converts permissions and is tested everywhere.
 
 ### What Windows does
 

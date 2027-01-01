@@ -5,10 +5,10 @@ pub use crate::unix::*;
 use crate::{
     Result,
     accounts::SystemAccounts,
-    binding::{Evidence, Observation},
-    effect::Effect,
+    change::Change,
     entry::Entry,
     fields::Fields,
+    file_id::{FileId, FileStat},
     inspection::Notice,
     time::Time,
 };
@@ -45,13 +45,13 @@ pub fn open_regular(dir: &File, name: &Path, write: bool) -> Result<Option<File>
 }
 /// Only called after inspection workers have joined. Query the mask with a
 /// restrictive temporary value and restore it before any fallible work.
-pub fn umask() -> Result<u32> {
+pub fn probe_umask() -> Result<u32> {
     let mask = rustix::process::umask(Mode::from_raw_mode(0o777));
     rustix::process::umask(mask);
     Ok(mask.as_raw_mode() as u32)
 }
 pub fn inherits_acl(dir: &File) -> Result<bool> {
-    use crate::permissions::{ACCESS, DEFAULT};
+    use crate::permission_plan::{ACCESS, DEFAULT};
     // The empty one is an NFSv4 list, which can also be for new files.
     Ok(attribute(dir, DEFAULT)?.is_some() || attribute(dir, ACCESS)?.is_some_and(|v| v.is_empty()))
 }
@@ -74,7 +74,7 @@ pub fn parent(root: &File, path: &Path) -> io::Result<File> {
                 }
                 dir = found.map_err(|err| {
                     // Each system has another number for this. Use that of Linux.
-                    match evidence_at(&dir, name) {
+                    match file_id_at(&dir, name) {
                         Ok(found) if found.kind == libc::S_IFLNK as u32 => Errno::LOOP,
                         _ => err,
                     }
@@ -85,18 +85,18 @@ pub fn parent(root: &File, path: &Path) -> io::Result<File> {
     }
     Ok(dir)
 }
-fn read(st: &fs::Stat) -> (Evidence, Observation) {
+fn read(st: &fs::Stat) -> (FileId, FileStat) {
     #[cfg(target_os = "dragonfly")]
     let birth = None;
     #[cfg(not(target_os = "dragonfly"))]
     let birth = Some((st.st_birthtime as i64, st.st_birthtime_nsec as u32));
-    let evidence = Evidence {
+    let file_id = FileId {
         node: (st.st_dev as u64, st.st_ino as u64),
         mount: st.st_dev as u64,
         birth,
         kind: st.st_mode as u32 & crate::entry::FORMAT,
     };
-    let seen = Observation {
+    let seen = FileStat {
         mode: st.st_mode as u32,
         uid: st.st_uid,
         gid: st.st_gid,
@@ -105,13 +105,13 @@ fn read(st: &fs::Stat) -> (Evidence, Observation) {
         changed: (st.st_ctime as i64, st.st_ctime_nsec as i64),
         modified: (st.st_mtime as i64, st.st_mtime_nsec as i64),
     };
-    (evidence, seen)
+    (file_id, seen)
 }
-pub fn observe(handle: &File) -> io::Result<(Evidence, Observation)> {
+pub fn observe(handle: &File) -> io::Result<(FileId, FileStat)> {
     Ok(read(&fs::fstat(handle)?))
 }
 /// Look up one name without opening it.
-pub fn evidence_at(dir: &File, name: &Path) -> io::Result<Evidence> {
+pub fn file_id_at(dir: &File, name: &Path) -> io::Result<FileId> {
     Ok(read(&fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)?).0)
 }
 /// What the owner needs to reach the names in a directory. Not every system can
@@ -141,20 +141,20 @@ const LOOK: Option<OFlags> = None;
 pub struct Object {
     /// The object, or its parent if `leaf` is set.
     pub handle: File,
-    pub evidence: Evidence,
-    pub meta: Observation,
+    pub file_id: FileId,
+    pub meta: FileStat,
     /// The name of an object without a descriptor of its own.
     leaf: Option<PathBuf>,
     /// A file or directory that this process may not read.
     closed: bool,
     /// Set by restore, which may obtain temporary access.
-    pub prepared: bool,
+    pub for_restore: bool,
 }
 impl Object {
     pub fn inspect(root: &File, p: &Path) -> io::Result<Self> {
         let dir = parent(root, p)?;
         let name = p.file_name().map(Path::new).unwrap_or(Path::new("."));
-        let (evidence, meta) = read(&fs::statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW)?);
+        let (file_id, meta) = read(&fs::statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW)?);
         let mut closed = false;
         let file = if meta.is_file() || meta.is_dir() {
             match open(&dir, name, READ) {
@@ -169,7 +169,7 @@ impl Object {
             None
         };
         if let Some(file) = &file
-            && Evidence::read(file)? != evidence
+            && FileId::read(file)? != file_id
         {
             return Err(io::Error::other("object changed during open"));
         }
@@ -179,11 +179,11 @@ impl Object {
         };
         Ok(Self {
             handle,
-            evidence,
+            file_id,
             meta,
             leaf,
             closed,
-            prepared: false,
+            for_restore: false,
         })
     }
     fn stat(&self) -> Result<fs::Stat> {
@@ -191,12 +191,12 @@ impl Object {
             Some(name) => fs::statat(&self.handle, name, AtFlags::SYMLINK_NOFOLLOW)?,
             None => fs::fstat(&self.handle)?,
         };
-        if !self.evidence.is(read(&state).0) {
+        if !self.file_id.is(read(&state).0) {
             return Err("object replaced".into());
         }
         Ok(state)
     }
-    pub fn now(&self) -> Result<Observation> {
+    pub fn now(&self) -> Result<FileStat> {
         Ok(read(&self.stat()?).1)
     }
     pub fn flags(&self) -> Result<u32> {
@@ -205,11 +205,11 @@ impl Object {
     pub fn link_count(&self) -> Result<u64> {
         Ok(self.now()?.links)
     }
-    pub fn prepare(&mut self) -> Result<()> {
+    pub fn ensure_readable(&mut self) -> Result<()> {
         self.meta = self.now()?;
         if self.closed && self.meta.mode & 0o400 == 0 && owned(&self.meta) {
-            let readable = crate::protected::open(self)?;
-            if Evidence::read(&readable)? != self.evidence {
+            let readable = crate::lent_access::open_with_lent_access(self)?;
+            if FileId::read(&readable)? != self.file_id {
                 return Err("protected object changed".into());
             }
             self.handle = readable;
@@ -217,7 +217,7 @@ impl Object {
             self.closed = false;
             self.meta = self.now()?;
         }
-        self.prepared = true;
+        self.for_restore = true;
         Ok(())
     }
     /// A descriptor that can change the mode of this very object. Without
@@ -235,7 +235,7 @@ impl Object {
         let opened = open(&self.handle, name, READ)
             .map_err(io::Error::from)
             .and_then(|file| {
-                if Evidence::read(&file)? != self.evidence {
+                if FileId::read(&file)? != self.file_id {
                     return Err(io::Error::other("object changed during open"));
                 }
                 Ok(file)
@@ -255,7 +255,7 @@ impl Object {
             Ok(())
         };
         let cleaned = cleanup();
-        crate::execution::finish(opened.map_err(Into::into), cleaned)
+        crate::execution::combine_errors(opened.map_err(Into::into), cleaned)
     }
     /// Open the same object for reading, never through a name that could
     /// lead elsewhere by now without the caller noticing.
@@ -272,7 +272,7 @@ impl Object {
                 return self.handle.try_clone();
             };
             let file = open(&self.handle, name, READ)?;
-            if Evidence::read(&file)? != self.evidence {
+            if FileId::read(&file)? != self.file_id {
                 return Err(io::Error::other("object changed during open"));
             }
             Ok(file)
@@ -311,19 +311,19 @@ impl Object {
     }
     /// The access list, by name if the object cannot be opened.
     #[cfg(target_os = "macos")]
-    pub fn rules(&self) -> Result<Option<crate::policy::Rules>> {
+    pub fn rules(&self) -> Result<Option<crate::permissions::Rules>> {
         use std::os::unix::ffi::OsStrExt;
         let dir = self.meta.is_dir();
         let Some(name) = &self.leaf else {
-            return super::darwin::read(&self.handle, dir);
+            return super::macos_rules::read(&self.handle, dir);
         };
         let mut path = fs::getpath(&self.handle)?.into_bytes();
         path.push(b'/');
         path.extend(name.as_os_str().as_bytes());
         let path = std::ffi::CString::new(path)?;
-        let rules = super::darwin::read_path(&path, dir)?;
+        let rules = super::macos_rules::read_path(&path, dir)?;
         let found = fs::statat(fs::CWD, &path, AtFlags::SYMLINK_NOFOLLOW)?;
-        if read(&found).0 != self.evidence {
+        if read(&found).0 != self.file_id {
             return Err("object replaced".into());
         }
         Ok(rules)
@@ -386,23 +386,23 @@ pub fn capture(
 ) -> Result<()> {
     #[cfg(target_os = "freebsd")]
     {
-        super::mac::capture(_f, _fields, _e, _notices)?;
+        super::labels::capture(_f, _fields, _e, _notices)?;
     }
     Ok(())
 }
 /// Make a change that only this system has.
-pub fn apply(effect: &Effect, _f: &File) -> Result<()> {
-    match effect {
+pub fn apply(change: &Change, _f: &File) -> Result<()> {
+    match change {
         #[cfg(target_os = "freebsd")]
-        Effect::Special(bits) => crate::rules::set_special(_f, *bits),
+        Change::Special(bits) => crate::rules::set_special(_f, *bits),
         #[cfg(target_os = "freebsd")]
-        Effect::Narrow(mode) => crate::rules::set_special(_f, mode & 0o7000 & observe(_f)?.1.mode),
+        Change::Narrow(mode) => crate::rules::set_special(_f, mode & 0o7000 & observe(_f)?.1.mode),
         #[cfg(target_os = "macos")]
-        Effect::Narrow(mode) => change_mode(_f, mode & 0o7777 & observe(_f)?.1.mode),
+        Change::Narrow(mode) => change_mode(_f, mode & 0o7777 & observe(_f)?.1.mode),
         #[cfg(target_os = "freebsd")]
-        Effect::Label(label, before, after) => {
+        Change::Label(label, before, after) => {
             let after = after.as_deref().ok_or("such a label cannot be removed")?;
-            super::mac::apply(_f, *label, before.as_deref(), after)
+            super::labels::apply(_f, *label, before.as_deref(), after)
         }
         _ => unreachable!("never planned on this system"),
     }

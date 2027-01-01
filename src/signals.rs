@@ -26,11 +26,11 @@ pub(crate) extern "C" fn interrupted(signal: i32) {
 /// # Examples
 ///
 /// ```no_run
-/// use metastore::{ErrorKind, Interrupts, Metastore, Restore};
+/// use metastore::{ErrorKind, Interrupts, Metastore, RestoreOptions};
 ///
 /// let etc = Metastore::new("/etc", |warning| eprintln!("{warning}"));
 /// let _signals = Interrupts::install()?;
-/// match etc.read()?.restore(&[], &Restore::default()) {
+/// match etc.read()?.restore(&[], &RestoreOptions::default()) {
 ///     Err(err) if err.kind() == ErrorKind::Interrupted => println!("stopped, run it again"),
 ///     result => println!("{} files changed", result?.changed),
 /// }

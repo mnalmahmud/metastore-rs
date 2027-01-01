@@ -1,10 +1,10 @@
 //! Calls that every Unix system has. `native` passes them on.
 #[allow(unsafe_code)]
 mod accounts;
-pub mod protected;
+pub mod lent_access;
 #[allow(unsafe_code)]
 mod signals;
-use crate::{Result, binding::Observation, rules, signals::Interrupts, time::Time};
+use crate::{Result, file_id::FileStat, rules, signals::Interrupts, time::Time};
 pub use accounts::{group_id, group_name, user_id, user_name};
 use rustix::{
     fs::{self, Access, AtFlags, FileType, FlockOperation, Mode, OFlags},
@@ -110,7 +110,7 @@ pub fn met_link(err: &io::Error) -> bool {
 pub fn chown(file: &File, user: u32, group: u32) -> io::Result<()> {
     std::os::unix::fs::fchown(file, Some(user), Some(group))
 }
-pub fn owned(m: &Observation) -> bool {
+pub fn owned(m: &FileStat) -> bool {
     m.uid == geteuid().as_raw()
 }
 pub fn is_root() -> bool {

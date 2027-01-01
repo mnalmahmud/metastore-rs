@@ -4,9 +4,9 @@
 use crate::{
     Result,
     accounts::SystemAccounts,
-    binding::Evidence,
     entry::Entry,
     fields::Fields,
+    file_id::FileId,
     native::Object,
     signals::Interrupts,
     snapshot::{Entries, display},
@@ -48,7 +48,7 @@ impl Captured {
 }
 pub struct Request {
     pub path: PathBuf,
-    pub expected: Evidence,
+    pub expected: FileId,
 }
 impl Request {
     fn inspect(
@@ -71,14 +71,14 @@ impl Request {
         for _ in 0..ATTEMPTS {
             Interrupts::check()?;
             let obj = Object::inspect(root, &self.path)?;
-            if obj.evidence != self.expected {
+            if obj.file_id != self.expected {
                 return Err("entry replaced since discovery".into());
             }
             // Discard the entire record on a concurrent edit.
             let result = capture(&obj);
             Interrupts::check()?;
             let current = Object::inspect(root, &self.path)?;
-            if current.evidence != self.expected {
+            if current.file_id != self.expected {
                 return Err("entry replaced during inspection".into());
             }
             if obj.meta == current.meta {
@@ -88,7 +88,7 @@ impl Request {
         Err("object changed during three consecutive inspections".into())
     }
 }
-pub fn capture(
+pub fn capture_all(
     root: &File,
     mut requests: Vec<Request>,
     workers: usize,
@@ -96,7 +96,7 @@ pub fn capture(
     accounts: &SystemAccounts,
     fields: Fields,
 ) -> Result<Entries> {
-    const PER_WORKER: usize = 256;
+    const ENTRIES_PER_WORKER: usize = 256;
     let mut entries = Entries::new();
     let mut process = |batch: &[Request]| -> Result<()> {
         let inspect = |request: &Request| {
@@ -104,7 +104,7 @@ pub fn capture(
                 .inspect(root, accounts, history, fields)
                 .map_err(|err| format!("{}: {err}", display(&request.path)))
         };
-        if batch.len() <= PER_WORKER || workers == 1 {
+        if batch.len() <= ENTRIES_PER_WORKER || workers == 1 {
             for request in batch {
                 inspect(request)?.store(request, &mut entries)?
             }
@@ -113,7 +113,7 @@ pub fn capture(
         // One batch bounds the completed records.
         thread::scope(|scope| {
             let mut jobs = Vec::new();
-            for chunk in batch.chunks(PER_WORKER) {
+            for chunk in batch.chunks(ENTRIES_PER_WORKER) {
                 let work = move || chunk.iter().map(inspect).collect::<Vec<_>>();
                 jobs.push((chunk, thread::Builder::new().spawn_scoped(scope, work)?));
             }
@@ -130,7 +130,7 @@ pub fn capture(
     if let Some(pair) = requests.windows(2).find(|w| w[0].path == w[1].path) {
         return Err(format!("{}: selected twice", display(&pair[0].path)).into());
     }
-    for batch in requests.chunks(workers * PER_WORKER) {
+    for batch in requests.chunks(workers * ENTRIES_PER_WORKER) {
         process(batch)?;
     }
     Ok(entries)
@@ -146,7 +146,7 @@ mod tests {
         let file = File::create(&path)?;
         let request = Request {
             path: "item".into(),
-            expected: Evidence::read(&file)?,
+            expected: FileId::read(&file)?,
         };
         let mut calls = 0;
         let size = request.stable(&root, |obj| {
@@ -188,13 +188,13 @@ mod tests {
         for i in 0..256 {
             let path = PathBuf::from(format!("file{i:03}"));
             let file = File::create(dir.path().join(&path))?;
-            let mut expected = Evidence::read(&file)?;
+            let mut expected = FileId::read(&file)?;
             if i == 0 {
                 expected.node.1 ^= 1;
             }
             requests.push(Request { path, expected });
         }
-        let result = capture(
+        let result = capture_all(
             &root,
             requests,
             4,
@@ -221,7 +221,7 @@ mod tests {
             let file = File::create(dir.path().join(&path))?;
             requests.push(Request {
                 path,
-                expected: Evidence::read(&file)?,
+                expected: FileId::read(&file)?,
             });
         }
         let reverse = requests
@@ -232,7 +232,7 @@ mod tests {
                 expected: r.expected,
             })
             .collect();
-        let parallel = capture(
+        let parallel = capture_all(
             &root,
             reverse,
             4,
@@ -240,7 +240,7 @@ mod tests {
             &SystemAccounts::default(),
             Fields::wanted(false),
         )?;
-        let serial = capture(
+        let serial = capture_all(
             &root,
             requests,
             1,

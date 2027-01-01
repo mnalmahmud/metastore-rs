@@ -4,7 +4,7 @@ use crate::{
     entry::{Entry, Kind},
     identity::{Identity, Role, Unresolved},
     line::Line,
-    policy::Permissions,
+    permissions::Permissions,
 };
 #[derive(Debug, thiserror::Error)]
 #[error("{}: cannot read this folder, permission denied", display(.0))]
@@ -23,7 +23,7 @@ pub(super) enum Walk<'a> {
 pub(super) fn devices(root: &File, h: &Header) -> HashMap<PathBuf, u64> {
     let paths = h.paths.iter().filter(|_| h.skip_mounts);
     // The command itself reports a root that cannot be used.
-    let device = |p: &PathBuf| Some((p.clone(), Object::inspect(root, p).ok()?.evidence.node.0));
+    let device = |p: &PathBuf| Some((p.clone(), Object::inspect(root, p).ok()?.file_id.node.0));
     paths.filter_map(device).collect()
 }
 impl Tree {
@@ -34,7 +34,7 @@ impl Tree {
             .ancestors()
             .chain([Path::new(".")])
             .find_map(|q| self.devices.get(q));
-        let foreign = obj.meta.is_dir() && home.is_some_and(|dev| *dev != obj.evidence.node.0);
+        let foreign = obj.meta.is_dir() && home.is_some_and(|dev| *dev != obj.file_id.node.0);
         if foreign {
             self.mounts.borrow_mut().insert(p.into());
         }
@@ -50,10 +50,10 @@ impl Tree {
             || p.components().any(|c| c.as_os_str() == ".git")
             || self.dest.reserved.contains(&self.cwd.join(p))
             || self.index.administrative(&self.cwd.join(p))
-            || selection::ignored(&self.exclude, p, dir)
+            || selection::ignored(&self.ignore, p, dir)
     }
     pub(super) fn skip(&self, p: &Path, dir: bool) -> bool {
-        self.index.protected(p) || self.excluded(p, dir)
+        self.index.must_skip(p) || self.excluded(p, dir)
     }
     /// A path that is not merged has no metadata that can be trusted.
     pub(super) fn check_conflicts(&mut self, scope: &[PathBuf], then: Conflict) -> Result<()> {
@@ -107,10 +107,10 @@ impl Tree {
             .iter()
             .filter(|r| timed && self.dest.touches(r.expected.node));
         let touched: Vec<_> = touched.map(|r| r.path.clone()).collect();
-        let mut entries = crate::inspection::capture(
+        let mut entries = crate::inspection::capture_all(
             &self.root,
             requests,
-            crate::budget::workers(&self.root),
+            crate::open_file_limit::workers(&self.root),
             old,
             &self.accounts,
             fields,
@@ -142,28 +142,28 @@ impl Tree {
         self.index
             .selected_parent(p, |child| !self.excluded(child, false))
     }
-    pub(super) fn closed_directory(&self, p: &Path) -> Result<bool> {
+    pub(super) fn git_never_enters(&self, p: &Path) -> Result<bool> {
         self.index
-            .closed_directory(p, &mut self.ignore_rules.borrow_mut())
+            .git_never_enters(p, &mut self.ignore_rules.borrow_mut())
     }
     fn eligible_directory(&self, p: &Path) -> Result<bool> {
         if !self.index.active || p == Path::new(".") || self.selected_parent(p) {
             return Ok(true);
         }
-        let ignored = self.closed_directory(p)?;
+        let ignored = self.git_never_enters(p)?;
         self.ignore_decisions.borrow_mut().push((p.into(), ignored));
         Ok(!ignored)
     }
     pub(super) fn check_selection(&self) -> Result<()> {
         self.index.check()?;
         for (p, id) in self.retained.borrow().iter() {
-            if Object::inspect(&self.root, p)?.evidence != *id {
+            if Object::inspect(&self.root, p)?.file_id != *id {
                 return Err(format!("{}: inaccessible directory replaced", display(p)).into());
             }
         }
-        let mut rules = selection::Rules::default();
+        let mut rules = selection::IgnoreRules::default();
         for (p, ignored) in self.ignore_decisions.borrow().iter() {
-            if self.index.closed_directory(p, &mut rules)? != *ignored {
+            if self.index.git_never_enters(p, &mut rules)? != *ignored {
                 return Err(format!("{}: Git ignore decision changed", display(p)).into());
             }
         }
@@ -187,7 +187,7 @@ impl Tree {
             Walk::Save(old) => Some(old),
             _ => None,
         };
-        Traversal::new(self.temporary).postorder(
+        Traversal::new(self.lend_access).postorder(
             p,
             false,
             |p, id| {
@@ -236,7 +236,7 @@ impl Tree {
                 spellings.prefer(&self.root, p, &obj)?;
                 let directory = obj.meta.is_dir();
                 if pseudo_filesystem(&obj.handle)?
-                    || self.dest.excluded(obj.evidence.node)
+                    || self.dest.is_snapshot_or_lock(obj.file_id.node)
                     || self.mounted(p, &obj)
                     || self.skip(p, directory)
                     || !self.index.selected(p, directory)
@@ -324,7 +324,7 @@ impl Tree {
     // A stored directory can have become an unselected, nonempty tree.
     // Walk each candidate subtree once, using the same postorder decisions
     // as save. Missing recorded directories also require their ancestors.
-    pub(super) fn restore_directories<'a>(
+    pub(super) fn directories_to_restore<'a>(
         &self,
         entries: &'a Entries,
         spellings: &mut Spellings<'a>,
@@ -358,7 +358,7 @@ impl Tree {
                         selected.insert(p, ());
                     }
                 }
-                // Leave lookup errors and type mismatches to binding inspection.
+                // Leave lookup errors and type mismatches to the inspection that follows.
                 Err(_) => selected.insert(p, ()),
                 Ok(obj) if !obj.meta.is_dir() => selected.insert(p, ()),
                 Ok(_) if walked.is_some_and(|root| p.starts_with(root)) => (),
@@ -429,7 +429,7 @@ fn keep_foreign(old: &Entries, tree: &Tree, p: &Path, v: &Entry, e: &mut Entry) 
     };
     if v.permissions.is_none() {
         let same = |wanted: Option<Permissions>| {
-            let equal = |v| crate::permissions::equivalent(v, live, &tree.accounts);
+            let equal = |v| crate::permission_plan::equivalent(v, live, &tree.accounts);
             Ok(live.access.is_none() && wanted.as_ref().is_some_and(|v| equal(v).unwrap_or(false)))
         };
         if super::adapt::made_from(tree, old, p, v, same).unwrap_or(false) {
@@ -564,14 +564,16 @@ pub(super) fn reconcile(
         }
         e.unknown = unknown.and(fields.missing(e));
         if let (Some(original), Some(observed)) = (v.sides().0, e.sides().0) {
-            let updated = crate::permissions::reconcile(original, observed, e.kind, &tree.accounts);
+            let updated =
+                crate::permission_plan::reconcile(original, observed, e.kind, &tree.accounts);
             let updated = match updated {
                 Ok(policy) => policy,
                 // This system could never have installed the recorded policy, or not
                 // in a way that can be compared,
                 // so the live one says nothing about an intended edit.
                 Err(err)
-                    if err.is::<Unresolved>() || err.is::<crate::permissions::Incomparable>() =>
+                    if err.is::<Unresolved>()
+                        || err.is::<crate::permission_plan::Incomparable>() =>
                 {
                     warn(
                         Some(p),

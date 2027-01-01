@@ -4,12 +4,12 @@ use crate::{
     Result,
     accounts::SystemAccounts,
     bytes::RawBytes,
-    effect::Effect,
+    change::Change,
     entry::{Entry, Kind},
     fields::Fields,
     identity::Role,
     native::Object,
-    perms::Perms,
+    perms_json::PermsJson,
     report::{Component, Message},
     snapshot::{Entries, display},
 };
@@ -53,7 +53,7 @@ pub enum Property {
     Type,
     /// Only the snapshot lacks it, so `restore` leaves it alone.
     Unrecorded,
-    /// An empty folder that [`crate::Restore::prune`] would remove.
+    /// An empty folder that [`crate::RestoreOptions::prune`] would remove.
     Extra,
 }
 impl Property {
@@ -177,13 +177,13 @@ impl Found<'_> {
     }
 }
 
-/// Put values to planned effects. The effects alone decide what differs, so a
+/// Put values to planned changes. The changes alone decide what differs, so a
 /// value that cannot be read back only leaves the values out.
 pub(crate) fn find(
     p: &Path,
     obj: &Object,
     e: &Entry,
-    effects: &[Effect],
+    changes: &[Change],
     accounts: &SystemAccounts,
 ) -> Result<Vec<Difference>> {
     let mut found = Found {
@@ -192,49 +192,49 @@ pub(crate) fn find(
     };
     let mut live = None;
     // An access list that goes away also shows in the mode, so show both at once.
-    let perms = effects.iter().filter(|e| e.component() == Component::Perms);
+    let perms = changes.iter().filter(|e| e.component() == Component::Perms);
     let mode_only = simple(e) && perms.count() == 1;
-    for effect in effects {
-        let of = effect.component();
-        match effect {
-            Effect::Owner(_) => {
+    for change in changes {
+        let of = change.component();
+        match change {
+            Change::Owner(_) => {
                 let id = accounts.observed(Role::Owner, obj.meta.uid)?;
                 found.add(of, None, json!(id), json!(e.owner));
             }
-            Effect::Group(_) => {
+            Change::Group(_) => {
                 let id = accounts.observed(Role::Group, obj.meta.gid)?;
                 found.add(of, None, json!(id), json!(e.group));
             }
             #[cfg(windows)]
-            Effect::WindowsOwner(before, _) => {
+            Change::WindowsOwner(before, _) => {
                 let (id, _) = crate::rules::identity(before.clone(), accounts)?;
                 found.add(of, None, json!(id), json!(e.windows_owner));
             }
-            Effect::Mode(mode) if mode_only => {
-                let mode = crate::perms::letters(*mode);
+            Change::Mode(mode) if mode_only => {
+                let mode = crate::perms_json::letters(*mode);
                 found.add(of, None, letters(obj.meta.mode), mode.into());
             }
-            Effect::Project(before, _) => {
+            Change::Project(before, _) => {
                 let id = accounts.observed(Role::Project, *before)?;
                 found.add(of, None, json!(id), json!(e.project));
             }
-            Effect::Flags(before, after) => {
+            Change::Flags(before, after) => {
                 for (name, on) in crate::flags::changed(*before, *after) {
                     found.add(of, Some(name.into()), json!(!on), json!(on));
                 }
             }
-            Effect::Attr(batch) => {
+            Change::Attr(batch) => {
                 for (name, change) in crate::xattrs::changes(batch) {
                     let value = |v: &Option<Vec<u8>>| json!(v.as_deref().map(RawBytes::from));
                     found.add(of, Some(name), value(&change.before), value(&change.after));
                 }
             }
-            Effect::Time(before, after) => found.add(of, None, json!(before), json!(after)),
-            Effect::Label(label, before, after) => {
+            Change::Time(before, after) => found.add(of, None, json!(before), json!(after)),
+            Change::Label(label, before, after) => {
                 let value = |v: &Option<Vec<u8>>| json!(v.as_deref().map(RawBytes::from));
                 found.add(of, Some(label.key().into()), value(before), value(after));
             }
-            // One access list can need several effects.
+            // One access list can need several changes.
             _ if found.has(of) => (),
             _ => {
                 let live = live.get_or_insert_with(|| {
@@ -263,7 +263,7 @@ pub(crate) fn find(
         }
         of == Component::Perms && owner
     };
-    let mut bare: Vec<_> = effects.iter().map(Effect::component).collect();
+    let mut bare: Vec<_> = changes.iter().map(Change::component).collect();
     // Without the live values, nobody knows that they are right.
     let unread = |of| match &live {
         Some(Ok(live)) => of == Component::Caps && live.unknown.contains(Fields::CAPS),
@@ -277,10 +277,10 @@ pub(crate) fn find(
     }
     Ok(found.rows)
 }
-/// What the effects change, without values.
-pub(crate) fn bare(p: &Path, effects: &[Effect]) -> Vec<Difference> {
+/// What the planned changes are about, without values.
+pub(crate) fn bare(p: &Path, changes: &[Change]) -> Vec<Difference> {
     let mut rows: Vec<Difference> = vec![];
-    for of in effects.iter().map(|e| e.component().property()) {
+    for of in changes.iter().map(|e| e.component().property()) {
         if !rows.iter().any(|row| row.property == of) {
             rows.push(Difference::new(p, of));
         }
@@ -288,7 +288,7 @@ pub(crate) fn bare(p: &Path, effects: &[Effect]) -> Vec<Difference> {
     rows
 }
 fn letters(mode: u32) -> Value {
-    crate::perms::letters(mode).into()
+    crate::perms_json::letters(mode).into()
 }
 /// Whether the permissions are basic ones and nothing else.
 fn simple(e: &Entry) -> bool {
@@ -308,9 +308,9 @@ fn captured(found: &mut Found, of: Component, live: &Entry, e: &Entry) {
             }
             let shown = |v| {
                 json!(if cfg!(windows) {
-                    Perms::windows(v)
+                    PermsJson::windows(v)
                 } else {
-                    Perms::unix(v)
+                    PermsJson::unix(v)
                 })
             };
             found.add(of, None, shown(&live), shown(wanted));
@@ -318,7 +318,7 @@ fn captured(found: &mut Found, of: Component, live: &Entry, e: &Entry) {
         Component::Default => {
             let shown = |e: &Entry| {
                 let default = e.permissions.as_ref().and_then(|v| v.default.as_deref());
-                json!(default.map(Perms::default))
+                json!(default.map(PermsJson::default))
             };
             found.add(of, None, shown(live), shown(e));
         }

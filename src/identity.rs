@@ -312,7 +312,7 @@ pub fn fallbacks(a: &SystemAccounts, e: &Entry) -> Vec<String> {
         let grants = classes.flat_map(|c| &c.grants).map(|g| (g.role(), &g.id));
         let rules = policy.access.iter().chain(&policy.audit);
         grants.chain(rules.flat_map(|r| &r.rows).filter_map(|row| {
-            use crate::policy::Subject;
+            use crate::permissions::Subject;
             match &row.subject {
                 Subject::User(id) => Some((Role::Owner, id)),
                 Subject::Group(id) => Some((Role::Group, id)),

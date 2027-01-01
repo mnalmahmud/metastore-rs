@@ -2,7 +2,9 @@
 #![cfg(unix)]
 mod common;
 use common::Tree;
-use metastore::{Difference, ErrorKind, Kind, Message, Metastore, Property, Restore, Settings};
+use metastore::{
+    Difference, ErrorKind, Kind, Message, Metastore, Property, RestoreOptions, Settings,
+};
 use serde_json::json;
 use std::sync::{Arc, Mutex};
 
@@ -37,7 +39,7 @@ fn library_works_on_any_directory_and_reports_to_its_caller() {
     let mut found = vec![];
     m.read()
         .unwrap()
-        .diff(&[], &Restore::default(), |d| {
+        .diff(&[], &RestoreOptions::default(), |d| {
             found.push(d);
             Ok(())
         })
@@ -58,12 +60,12 @@ fn library_works_on_any_directory_and_reports_to_its_caller() {
     let err = m
         .read()
         .unwrap()
-        .diff(&[], &Restore::default(), stop)
+        .diff(&[], &RestoreOptions::default(), stop)
         .unwrap_err();
     assert_eq!((err.to_string().as_str(), calls), ("enough", 1));
     m.read()
         .unwrap()
-        .restore(&["item".into()], &Restore::default())
+        .restore(&["item".into()], &RestoreOptions::default())
         .unwrap();
     assert_eq!(t.mode("item"), 0o600);
 
@@ -75,7 +77,7 @@ fn library_works_on_any_directory_and_reports_to_its_caller() {
     let err = m
         .read()
         .unwrap()
-        .restore(&[], &Restore::default())
+        .restore(&[], &RestoreOptions::default())
         .unwrap_err();
     assert_eq!(err.kind(), ErrorKind::Incomplete);
     let failures: Vec<_> = err.failures().iter().map(ToString::to_string).collect();
@@ -90,14 +92,14 @@ fn library_works_on_any_directory_and_reports_to_its_caller() {
     let err = m
         .read()
         .unwrap()
-        .restore(&["typo".into()], &Restore::default())
+        .restore(&["typo".into()], &RestoreOptions::default())
         .unwrap_err();
     assert_eq!(err.kind(), ErrorKind::Invalid);
     for outside in [t.path("item"), "../item".into()] {
         let err = m
             .read()
             .unwrap()
-            .restore(std::slice::from_ref(&outside), &Restore::default());
+            .restore(std::slice::from_ref(&outside), &RestoreOptions::default());
         let err = err.unwrap_err();
         assert_eq!(err.kind(), ErrorKind::Invalid);
         let name = outside.to_str().unwrap();
@@ -149,7 +151,7 @@ fn restore_passes_on_what_it_changed() {
     std::fs::remove_dir(t.path("gone/inner")).unwrap();
     std::fs::remove_dir(t.path("gone")).unwrap();
     std::fs::create_dir_all(t.path("extra/inner")).unwrap();
-    let mut options = Restore::default();
+    let mut options = RestoreOptions::default();
     options.prune = true;
     let expected = collect(|f| m.read().unwrap().diff(&[], &options, f).unwrap());
     let names = |all: &[Difference]| Vec::from_iter(all.iter().map(|d| d.path.clone()));
@@ -209,7 +211,7 @@ fn restore_does_not_pass_on_what_was_refused() {
             let err = m
                 .read()
                 .unwrap()
-                .restore_with(&[], &Restore::default(), f)
+                .restore_with(&[], &RestoreOptions::default(), f)
                 .unwrap_err();
             assert_eq!(err.kind(), ErrorKind::Incomplete);
         });
@@ -363,13 +365,13 @@ fn a_reviewed_snapshot_is_the_one_that_is_restored() {
     assert_ne!(opened, t.snapshot());
     std::fs::write(t.path(".metadata"), opened).unwrap();
     t.chmod("item", 0o666);
-    snapshot.restore(&[], &Restore::default()).unwrap();
+    snapshot.restore(&[], &RestoreOptions::default()).unwrap();
     assert_eq!(t.mode("item"), 0o600);
     // The file is not needed any more, but it still is no part of the tree.
     std::fs::remove_file(t.path(".metadata")).unwrap();
     t.chmod("item", 0o666);
     snapshot
-        .restore(&["item".into()], &Restore::default())
+        .restore(&["item".into()], &RestoreOptions::default())
         .unwrap();
     assert_eq!(t.mode("item"), 0o600);
 }
@@ -392,7 +394,7 @@ fn a_scan_undoes_what_happens_later() {
             .all(|e| !e.unwrap().path.starts_with(".git/"))
     );
     assert_eq!(
-        collect(|f| before.diff(&[], &Restore::default(), f).unwrap()),
+        collect(|f| before.diff(&[], &RestoreOptions::default(), f).unwrap()),
         []
     );
 
@@ -400,7 +402,7 @@ fn a_scan_undoes_what_happens_later() {
     for name in ["closed/file", "unreadable", "ignored"] {
         t.chmod(name, 0o666);
     }
-    before.restore(&[], &Restore::default()).unwrap();
+    before.restore(&[], &RestoreOptions::default()).unwrap();
     let modes = ["closed", "closed/file", "unreadable", "ignored"].map(|name| t.mode(name));
     t.chmod("closed", 0o755);
     assert_eq!(modes, [0o500, 0o640, 0, 0o600]);
@@ -434,7 +436,7 @@ fn a_snapshot_stays_with_its_folder() {
         for name in ["old/item", "new/item"] {
             t.chmod(name, 0o644);
         }
-        snapshot.restore(&[], &Restore::default()).unwrap();
+        snapshot.restore(&[], &RestoreOptions::default()).unwrap();
         assert_eq!((t.mode("old/item"), t.mode("new/item")), (0o600, 0o644));
     }
 }

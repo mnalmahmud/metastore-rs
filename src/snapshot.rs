@@ -154,11 +154,11 @@ impl Header {
 }
 const FOREIGN: &str = "not a snapshot, choose another file with -f";
 
-const LIMIT: usize = 64 << 20;
+const MAX_LINE: usize = 64 << 20;
 /// Read the next line. Return whether there was one.
 fn next_line(input: &mut impl BufRead, line: &mut Vec<u8>) -> Result<bool> {
     line.clear();
-    if input.take(LIMIT as u64 + 2).read_until(10, line)? == 0 {
+    if input.take(MAX_LINE as u64 + 2).read_until(10, line)? == 0 {
         return Ok(false);
     }
     if line.last() == Some(&10) {
@@ -167,7 +167,7 @@ fn next_line(input: &mut impl BufRead, line: &mut Vec<u8>) -> Result<bool> {
             line.pop();
         }
     }
-    if line.len() > LIMIT {
+    if line.len() > MAX_LINE {
         return Err("record too long".into());
     }
     if line.contains(&13) {
@@ -294,7 +294,7 @@ fn emit(mut sink: impl Write, record: &impl Serialize) -> Result<()> {
     serde_json::to_writer(
         RecordSink {
             output: &mut sink,
-            remaining: LIMIT,
+            remaining: MAX_LINE,
         },
         record,
     )?;

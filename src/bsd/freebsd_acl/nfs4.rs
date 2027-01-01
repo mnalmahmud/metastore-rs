@@ -3,12 +3,12 @@
 use super::*;
 use crate::{
     accounts::SystemAccounts,
-    effect::Effect,
+    change::Change,
     entry::Kind,
     identity::{Identity, Role, resolve},
     native::Object,
-    ordered::{Action, Change, Dialect, Entry, replace},
-    policy::{Permissions, Rule, Rules, Special, Subject},
+    ordered::{Action, Dialect, Entry, ListChange, replace},
+    permissions::{Permissions, Rule, Rules, Special, Subject},
 };
 unsafe extern "C" {
     fn acl_strip_np(acl: Ptr, recalculate_mask: i32) -> Ptr;
@@ -150,7 +150,7 @@ fn list(file: &File) -> Result<Option<Owned>> {
 pub fn nontrivial(file: &File) -> Result<bool> {
     Ok(list(file)?.is_some())
 }
-pub fn snapshot(file: &File) -> Result<Option<Acl>> {
+pub fn current_acl(file: &File) -> Result<Option<Acl>> {
     let native = list(file)?;
     native
         .map(|native| Ok(Acl(read(&native, false)?)))
@@ -218,7 +218,7 @@ pub fn plan(
     v: &Permissions,
     accounts: &SystemAccounts,
     live: u32,
-) -> Result<Vec<Effect>> {
+) -> Result<Vec<Change>> {
     let controlled = |rules: &Rules| !rules.controls.is_empty();
     if v.classes.is_some() || v.access.iter().chain(&v.audit).any(controlled) {
         return Err("incompatible NFSv4 fallback or controls".into());
@@ -239,9 +239,9 @@ pub fn plan(
     }
     let mode = v.managed_mode(live);
     // Not chmod before the list, as ZFS starts a new list for every new mode.
-    let special = (mode != live & 0o7777).then_some(Effect::Special(mode & 0o7000));
+    let special = (mode != live & 0o7777).then_some(Change::Special(mode & 0o7000));
     let mut ops = Vec::from_iter(special);
-    ops.extend(Change::new(Acl(before), Acl(after), dir).map(Effect::Rules));
+    ops.extend(ListChange::new(Acl(before), Acl(after), dir).map(Change::Rules));
     Ok(ops)
 }
 /// Set only these mode bits and keep the list, which ZFS throws away on chmod.
@@ -260,7 +260,7 @@ pub fn set_special(f: &File, bits: u32) -> Result<()> {
     if let Err(err) = acl.write(f, dir) {
         // Its owner has to be able to repair it.
         let owner = crate::native::change_mode(f, current & 0o700);
-        return crate::execution::finish(Err(err), owner);
+        return crate::execution::combine_errors(Err(err), owner);
     }
     if mode()? & 0o7000 != bits || acl.again(f, dir)? != acl {
         return Err("special bit or access list verification failed".into());

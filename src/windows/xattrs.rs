@@ -4,8 +4,8 @@
 use crate::{
     Result,
     attributes::{Attributes, Space},
-    batch::Change,
-    effect::Effect,
+    batch::AttributeChange,
+    change::Change,
     entry::Kind,
     inspection::Notice,
     snapshot::Entries,
@@ -36,9 +36,9 @@ impl Batch {
         match *self {}
     }
 }
-pub fn changes(batch: &Batch) -> std::iter::Empty<(String, &Change)> {
+pub fn changes(batch: &Batch) -> std::iter::Empty<(String, &AttributeChange)> {
     match *batch {}
 }
-pub fn plan(_: &File, _: &Attributes) -> Vec<Result<Vec<Effect>>> {
+pub fn plan(_: &File, _: &Attributes) -> Vec<Result<Vec<Change>>> {
     vec![]
 }

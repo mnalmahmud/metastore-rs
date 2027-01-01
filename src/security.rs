@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 //! Linux security properties have separate namespace and mechanism checks.
-use crate::effect::Effect;
+use crate::change::Change;
 use crate::{
     Result,
     bytes::RawBytes,
@@ -378,7 +378,7 @@ fn live(f: &File, label: Label) -> Result<Option<Vec<u8>>> {
     }
 }
 #[cfg(target_os = "freebsd")]
-use crate::bsd::mac::live;
+use crate::bsd::labels::live;
 #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
 fn live(_: &File, label: Label) -> Result<Option<Vec<u8>>> {
     Err(Unsupported(label.key().into()).into())
@@ -459,7 +459,7 @@ pub fn capture(
     }
     Ok(())
 }
-fn label_effect(f: &File, label: Label, wanted: Option<&RawBytes>) -> Result<Option<Effect>> {
+fn label_change(f: &File, label: Label, wanted: Option<&RawBytes>) -> Result<Option<Change>> {
     let before = match live(f, label) {
         // Nothing here can have it, so it is already gone.
         Err(err) if wanted.is_none() && err.is::<Unsupported>() => return Ok(None),
@@ -467,10 +467,10 @@ fn label_effect(f: &File, label: Label, wanted: Option<&RawBytes>) -> Result<Opt
     };
     let wanted = wanted.map(RawBytes::as_bytes);
     Ok((before.as_deref() != wanted)
-        .then(|| Effect::Label(label, before, wanted.map(<[u8]>::to_vec))))
+        .then(|| Change::Label(label, before, wanted.map(<[u8]>::to_vec))))
 }
 #[cfg(target_os = "linux")]
-pub fn prepare_parent(f: &File, labels: &Labels) -> Result<Vec<Effect>> {
+pub fn prepare_parent(f: &File, labels: &Labels) -> Result<Vec<Change>> {
     let transmute = Label::SmackTransmute;
     // Without Smack a new child inherits nothing from these.
     if !active(transmute) {
@@ -484,19 +484,19 @@ pub fn prepare_parent(f: &File, labels: &Labels) -> Result<Vec<Effect>> {
             found => found?.is_some(),
         },
     };
-    let mut effects = vec![];
+    let mut changes = vec![];
     for (label, value) in labels {
         if *label == transmute || *label == Label::Smack && transmutes {
-            effects.extend(label_effect(f, *label, value.as_ref())?);
+            changes.extend(label_change(f, *label, value.as_ref())?);
         }
     }
-    Ok(effects)
+    Ok(changes)
 }
 /// Each label on its own, so that one refused leaves the others.
-pub fn plan_labels(f: &File, labels: &Labels) -> Vec<Result<Vec<Effect>>> {
+pub fn plan_labels(f: &File, labels: &Labels) -> Vec<Result<Vec<Change>>> {
     let labels = labels.iter();
     labels
-        .map(|(label, value)| label_effect(f, *label, value.as_ref()).map(Vec::from_iter))
+        .map(|(label, value)| label_change(f, *label, value.as_ref()).map(Vec::from_iter))
         .collect()
 }
 #[cfg(target_os = "linux")]
@@ -504,7 +504,7 @@ pub fn plan_capabilities(
     f: &File,
     desired: Option<Capabilities>,
     reown: bool,
-) -> Result<Option<Effect>> {
+) -> Result<Option<Change>> {
     let current = match get_attribute(f, CAPABILITY.as_bytes()) {
         Ok(raw) => Some(raw),
         Err(rustix::io::Errno::NODATA) => None,
@@ -523,7 +523,7 @@ pub fn plan_capabilities(
         (Some(desired), Some(raw)) => !reown && Capabilities::native(raw)? == *desired,
         _ => false,
     };
-    Ok((!same).then(|| Effect::Capabilities(desired.map(Capabilities::bytes))))
+    Ok((!same).then(|| Change::Capabilities(desired.map(Capabilities::bytes))))
 }
 #[cfg(target_os = "linux")]
 #[cfg(test)]

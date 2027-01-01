@@ -138,7 +138,7 @@ pub fn fail(path: Option<&Path>, text: impl fmt::Display) {
 #[derive(Clone, Copy)]
 pub enum Stage {
     Inspect,
-    Aliases,
+    HardLinks,
     Preflight,
     Create,
     Execute,
@@ -148,7 +148,7 @@ impl Stage {
     fn label(self) -> &'static str {
         match self {
             Self::Inspect => "cannot be checked",
-            Self::Aliases => "the snapshot disagrees about its hard links",
+            Self::HardLinks => "the snapshot disagrees about its hard links",
             Self::Preflight => "cannot be changed",
             Self::Create => "cannot be created",
             Self::Execute => "not fully restored",

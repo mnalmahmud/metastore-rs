@@ -4,20 +4,20 @@ mod directories;
 mod restore;
 mod tree;
 use crate::{
-    ErrorKind, Metastore, Outcome, Restore, Result, Snapshot,
+    ErrorKind, Metastore, Outcome, RestoreOptions, Result, Snapshot,
     accounts::SystemAccounts,
-    binding::{Binding, Evidence, Folder},
     difference::Difference,
     fields::Fields,
+    file_id::{FileId, Folder, PathIds},
     identity::resolve,
     native::*,
+    positions::Comparison,
     report::{fail, warn},
-    selection::{self, Index},
+    selection::{self, GitIndex},
     snapshot::*,
     spelling::Spellings,
     storage::Destination,
     traversal::Traversal,
-    work::Comparison,
 };
 use restore::restore;
 use std::{
@@ -40,8 +40,8 @@ struct Tree {
     root: File,
     cwd: PathBuf,
     dest: Destination,
-    index: Index,
-    exclude: selection::Patterns,
+    index: GitIndex,
+    ignore: selection::Patterns,
     accounts: SystemAccounts,
     existing_only: bool,
     /// The device below each root, if the snapshot stays on one filesystem.
@@ -49,11 +49,11 @@ struct Tree {
     /// Directories where another filesystem starts.
     mounts: std::cell::RefCell<HashSet<PathBuf>>,
     conflicted: bool,
-    temporary: bool,
+    lend_access: bool,
     /// The modes of folders that are only open for this run.
     opened: std::cell::RefCell<HashMap<PathBuf, u32>>,
-    retained: std::cell::RefCell<HashMap<PathBuf, Evidence>>,
-    ignore_rules: std::cell::RefCell<selection::Rules>,
+    retained: std::cell::RefCell<HashMap<PathBuf, FileId>>,
+    ignore_rules: std::cell::RefCell<selection::IgnoreRules>,
     ignore_decisions: std::cell::RefCell<Vec<(PathBuf, bool)>>,
 }
 /// Fill in what is saved from now on: the usual fields and what was found.
@@ -70,8 +70,8 @@ fn settle(h: &mut Header, wanted: Fields, usual: Fields, entries: &Entries) -> R
 }
 /// Read the Git index if the snapshot needs it. A first save takes on the Git
 /// defaults inside a worktree.
-fn membership(h: &mut Header, dir: &Path, first: bool, save: bool) -> Result<Index> {
-    let index = Index::read(dir, selection::Discovery::Membership)?;
+fn membership(h: &mut Header, dir: &Path, first: bool, save: bool) -> Result<GitIndex> {
+    let index = GitIndex::read(dir, selection::Discovery::Membership)?;
     if index.active && first {
         h.git = true;
     } else if !index.active && h.git {
@@ -166,8 +166,8 @@ fn survey(
     m: &Metastore,
     (dir, dest): (PathBuf, Destination),
     h: &Header,
-    index: Index,
-    temporary: bool,
+    index: GitIndex,
+    lend_access: bool,
 ) -> Result<Tree> {
     let root = open_directory(&dir)?;
     let accounts = m.accounts.as_ref().map(|p| dir.join(p));
@@ -175,7 +175,7 @@ fn survey(
     accounts.aliases = std::sync::Arc::new(h.aliases.clone());
     Ok(Tree {
         conflicted: false,
-        temporary,
+        lend_access,
         devices: tree::devices(&root, h),
         mounts: Default::default(),
         root,
@@ -187,15 +187,15 @@ fn survey(
         retained: Default::default(),
         opened: Default::default(),
         index,
-        exclude: selection::patterns(&h.ignore),
+        ignore: selection::patterns(&h.ignore),
         accounts,
     })
 }
 /// Without a snapshot for Git, the index only says what must stay out.
-fn unrelated(dir: &Path, dest: &Destination) -> Result<Index> {
-    Index::read(dir, selection::Discovery::Storage(dest.reserved[0].clone()))
+fn unrelated(dir: &Path, dest: &Destination) -> Result<GitIndex> {
+    GitIndex::read(dir, selection::Discovery::Storage(dest.reserved[0].clone()))
 }
-fn check_snapshot(index: &Index, dest: &Destination) -> Result<()> {
+fn check_snapshot(index: &GitIndex, dest: &Destination) -> Result<()> {
     if index.conflicted_snapshot(&dest.reserved[0]) {
         return Err("the snapshot has a merge conflict".into());
     }
@@ -259,7 +259,7 @@ pub fn scan(m: &Metastore, paths: &[PathBuf], kind: &mut Option<ErrorKind>) -> R
 pub fn compare(
     snapshot: &Snapshot,
     paths: &[PathBuf],
-    options: &Restore,
+    options: &RestoreOptions,
     apply: bool,
     found: Option<&mut dyn FnMut(Difference) -> io::Result<()>>,
     kind: &mut Option<ErrorKind>,
@@ -327,7 +327,7 @@ fn publish(
         let usual = Fields::usual(h.git);
         settle(&mut h, fields, usual, &captured)?;
     }
-    let protected = captured.protected();
+    let private = captured.has_private();
     let entries = captured.len() + captured.misread().len();
     let mut data = tempfile::tempfile()?;
     write(&h, h.fields, &captured, &mut data)?;
@@ -335,6 +335,6 @@ fn publish(
     data.rewind()?;
     parse(BufReader::new(&data))?;
     tree.check_selection()?;
-    tree.dest.publish(&data, protected)?;
+    tree.dest.publish(&data, private)?;
     Ok(Outcome { entries, changed })
 }

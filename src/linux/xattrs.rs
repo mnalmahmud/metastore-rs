@@ -4,8 +4,8 @@ pub use crate::batch::Batch;
 use crate::{
     Result,
     attributes::{Attributes, Namespace, Space},
-    batch::{Change, Store},
-    effect::Effect,
+    batch::{AttributeChange, Store},
+    change::Change,
     entry::Kind,
     fields::Fields,
     inspection::Notice,
@@ -38,9 +38,9 @@ struct NamespaceValues {
     /// The filesystem has no such attributes, although it can list others.
     unsupported: bool,
 }
-type Observation = BTreeMap<Space, NamespaceValues>;
+type AttributesBySpace = BTreeMap<Space, NamespaceValues>;
 enum Listing {
-    Listed(Observation),
+    Listed(AttributesBySpace),
     Unavailable,
     Denied,
     TooLarge,
@@ -53,7 +53,7 @@ fn observe(f: &File, spaces: &[Space]) -> Result<Listing> {
         Err(Errno::TOOBIG | Errno::RANGE) => return Ok(Listing::TooLarge),
         Err(e) => return Err(e.into()),
     };
-    let mut obs = Observation::default();
+    let mut obs = AttributesBySpace::default();
     for full in list.split(|&b| b == 0) {
         let Some((space, key)) = Space::split(full) else {
             continue;
@@ -149,7 +149,7 @@ pub fn capture(
     }
 }
 fn captured_namespaces(
-    mut obs: Observation,
+    mut obs: AttributesBySpace,
     trusted_visible: bool,
     unknown: &mut Fields,
     notices: &mut Vec<Notice>,
@@ -176,7 +176,7 @@ fn captured_namespaces(
     Ok(out)
 }
 /// Every change with the full name of its attribute.
-pub fn changes(batch: &Batch) -> impl Iterator<Item = (String, &Change)> {
+pub fn changes(batch: &Batch) -> impl Iterator<Item = (String, &AttributeChange)> {
     batch
         .changes()
         .map(|c| (crate::snapshot::encode(&c.key), c))
@@ -186,13 +186,13 @@ pub fn supported(space: Space) -> bool {
 }
 /// Plan every namespace on its own, so one that is hidden or unsupported
 /// leaves the others in place.
-pub fn plan(f: &File, x: &Attributes) -> Vec<Result<Vec<Effect>>> {
+pub fn plan(f: &File, x: &Attributes) -> Vec<Result<Vec<Change>>> {
     [Space::User, Space::Trusted]
         .into_iter()
         .filter_map(|space| Some(plan_namespace(f, space, x.get(space)?)))
         .collect()
 }
-fn plan_namespace(f: &File, ns: Space, values: &Namespace) -> Result<Vec<Effect>> {
+fn plan_namespace(f: &File, ns: Space, values: &Namespace) -> Result<Vec<Change>> {
     let unsupported = || crate::report::Unsupported(format!("{} attributes", ns.key()));
     let visible = ns == Space::User || crate::security::trusted_visible();
     let hidden = || Err("trusted attributes are visible only to root".into());
@@ -239,7 +239,7 @@ fn plan_namespace(f: &File, ns: Space, values: &Namespace) -> Result<Vec<Effect>
     let batch = Batch::between(live, values, |name| {
         (!reserved(name)).then(|| ns.full(name))
     });
-    Ok(Vec::from_iter(batch.map(Effect::Attr)))
+    Ok(Vec::from_iter(batch.map(Change::Attr)))
 }
 impl Store for File {
     fn get(&self, key: &[u8]) -> io::Result<Option<Vec<u8>>> {
@@ -298,7 +298,7 @@ mod tests {
             (User, true, &[("removed", Some("old"))]),
         ]);
         for some_visible in [false, true] {
-            let mut obs = Observation::default();
+            let mut obs = AttributesBySpace::default();
             let hidden = obs.entry(Trusted).or_default();
             hidden.inaccessible = true;
             if some_visible {

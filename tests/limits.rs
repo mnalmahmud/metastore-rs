@@ -63,7 +63,7 @@ fn dump_matches_snapshot(t: &Tree) {
 }
 
 #[test]
-fn diagnostic_write_failure_preserves_apply_status() {
+fn diagnostic_write_failure_preserves_restore_status() {
     let t = Tree::new();
     t.record("", &[r#"{"path":"missing","type":"file"}"#]);
     let out = t.run(1, &["restore"]);
@@ -140,7 +140,7 @@ fn stored_dump_of_many_distinct_paths() {
     dump_matches_snapshot(&t);
 }
 #[test]
-fn apply_with_little_memory_finishes() {
+fn restore_with_little_memory_finishes() {
     let t = Tree::new();
     for i in 0..12_000 {
         t.file(&format!("item{i:05}"), 0o600);
@@ -155,7 +155,7 @@ fn apply_with_little_memory_finishes() {
     }
 }
 #[test]
-fn apply_checks_descriptor_headroom_before_creation() {
+fn restore_checks_descriptor_headroom_before_creation() {
     let t = Tree::new();
     t.record("", &[r#"{"path":"new","type":"dir"}"#]);
     let out = run(1, &mut limited(&t, &["restore"], &[(Resource::Nofile, 9)]));

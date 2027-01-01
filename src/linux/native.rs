@@ -1,12 +1,12 @@
 use crate::{
     Result,
     accounts::SystemAccounts,
-    binding::{Evidence, Observation},
-    effect::Effect,
+    change::Change,
     entry::Entry,
     fields::Fields,
+    file_id::{FileId, FileStat},
     inspection::Notice,
-    permissions::DEFAULT,
+    permission_plan::DEFAULT,
     time::Time,
 };
 use rustix::{
@@ -104,11 +104,11 @@ fn descriptor_mount(file: &File) -> Option<u64> {
         .lines()
         .find_map(|line| line.strip_prefix("mnt_id:")?.trim().parse().ok())
 }
-fn read(st: &fs::Statx, mount: impl FnOnce() -> Option<u64>) -> (Evidence, Observation) {
+fn read(st: &fs::Statx, mount: impl FnOnce() -> Option<u64>) -> (FileId, FileStat) {
     use fs::StatxFlags as Flags;
     let has = |flag: Flags| st.stx_mask & flag.bits() != 0;
     let mode = u32::from(st.stx_mode);
-    let evidence = Evidence {
+    let file_id = FileId {
         node: (fs::makedev(st.stx_dev_major, st.stx_dev_minor), st.stx_ino),
         mount: if has(Flags::MNT_ID) && st.stx_mnt_id != 0 {
             st.stx_mnt_id
@@ -119,7 +119,7 @@ fn read(st: &fs::Statx, mount: impl FnOnce() -> Option<u64>) -> (Evidence, Obser
         kind: mode & crate::entry::FORMAT,
     };
     let time = |t: fs::StatxTimestamp| (t.tv_sec, t.tv_nsec.into());
-    let seen = Observation {
+    let seen = FileStat {
         mode,
         uid: st.stx_uid,
         gid: st.stx_gid,
@@ -128,7 +128,7 @@ fn read(st: &fs::Statx, mount: impl FnOnce() -> Option<u64>) -> (Evidence, Obser
         changed: time(st.stx_ctime),
         modified: time(st.stx_mtime),
     };
-    (evidence, seen)
+    (file_id, seen)
 }
 fn stat(dir: &File, name: &Path) -> rustix::io::Result<fs::Statx> {
     use fs::StatxFlags as Flags;
@@ -139,12 +139,12 @@ fn stat(dir: &File, name: &Path) -> rustix::io::Result<fs::Statx> {
         Flags::BASIC_STATS | Flags::MNT_ID | Flags::BTIME,
     )
 }
-pub fn observe(handle: &File) -> std::io::Result<(Evidence, Observation)> {
+pub fn observe(handle: &File) -> std::io::Result<(FileId, FileStat)> {
     let st = stat(handle, Path::new(""))?;
     Ok(read(&st, || descriptor_mount(handle)))
 }
 /// Look up one name. A kernel without mount numbers needs an open handle.
-pub fn evidence_at(dir: &File, name: &Path) -> std::io::Result<Evidence> {
+pub fn file_id_at(dir: &File, name: &Path) -> std::io::Result<FileId> {
     Ok(read(&stat(dir, name)?, || None).0)
 }
 pub fn pseudo_filesystem(f: &File) -> std::io::Result<bool> {
@@ -172,34 +172,34 @@ pub fn pseudo_filesystem(f: &File) -> std::io::Result<bool> {
 }
 pub struct Object {
     pub handle: File,
-    pub evidence: Evidence,
+    pub file_id: FileId,
     readable: std::cell::OnceCell<File>,
-    pub meta: Observation,
+    pub meta: FileStat,
     /// Set by restore, which may obtain temporary access.
-    pub prepared: bool,
+    pub for_restore: bool,
 }
 impl Object {
     pub fn inspect(root: &File, p: &Path) -> std::io::Result<Self> {
         let handle = open(root, p, OFlags::PATH)?;
-        let (evidence, meta) = observe(&handle)?;
+        let (file_id, meta) = observe(&handle)?;
         Ok(Self {
-            evidence,
+            file_id,
             handle,
             meta,
             readable: Default::default(),
-            prepared: false,
+            for_restore: false,
         })
     }
-    pub fn prepare(&mut self) -> Result<()> {
+    pub fn ensure_readable(&mut self) -> Result<()> {
         if self.needs_protected_access() {
-            let f = crate::protected::open(self)?;
+            let f = crate::lent_access::open_with_lent_access(self)?;
             self.meta = observe(&f)?.1;
             self.readable.get_or_init(|| f);
         }
-        self.prepared = true;
+        self.for_restore = true;
         Ok(())
     }
-    pub fn now(&self) -> Result<Observation> {
+    pub fn now(&self) -> Result<FileStat> {
         Ok(observe(&self.handle)?.1)
     }
     /// A descriptor that can change the mode of this very object.
@@ -245,7 +245,7 @@ impl Object {
             return Ok(&self.handle);
         }
         let f = self.reopen()?;
-        if self.evidence.node != identity(&f.metadata()?) {
+        if self.file_id.node != identity(&f.metadata()?) {
             return Err("identity changed".into());
         }
         Ok(self.readable.get_or_init(|| f))
@@ -369,27 +369,27 @@ pub fn open_regular(dir: &File, name: &Path, write: bool) -> Result<Option<File>
     Ok(Some(file.into()))
 }
 /// Read the calling thread's mask without changing process-wide state.
-pub fn umask() -> Result<u32> {
+pub fn probe_umask() -> Result<u32> {
     Ok(u32::try_from(thread_number(b"Umask:", 8)?)?)
 }
 pub fn inherits_acl(dir: &File) -> Result<bool> {
     Ok(attribute(dir, DEFAULT)?.is_some())
 }
 /// Make a change that only Linux has.
-pub fn apply(effect: &Effect, f: &File) -> Result<()> {
+pub fn apply(change: &Change, f: &File) -> Result<()> {
     use crate::security::{CAPABILITY, Label};
-    match effect {
-        Effect::Special(bits) => super::rules::set_special(f, *bits),
-        Effect::Narrow(mode) => super::rules::set_special(f, f.metadata()?.mode() & mode & 0o7000),
-        Effect::Project(before, after) => crate::project::assign(f, *before, *after),
-        Effect::Label(label, _, value) => {
+    match change {
+        Change::Special(bits) => super::rules::set_special(f, *bits),
+        Change::Narrow(mode) => super::rules::set_special(f, f.metadata()?.mode() & mode & 0o7000),
+        Change::Project(before, after) => crate::project::assign(f, *before, *after),
+        Change::Label(label, _, value) => {
             let mut value = value.clone();
             if *label == Label::Selinux {
                 value.iter_mut().for_each(|v| v.push(0));
             }
             put_attribute(f, label.key(), value.as_deref())
         }
-        Effect::Capabilities(value) => put_attribute(f, CAPABILITY, value.as_deref()),
+        Change::Capabilities(value) => put_attribute(f, CAPABILITY, value.as_deref()),
         _ => unreachable!("handled for every system"),
     }
 }
@@ -397,11 +397,11 @@ pub fn apply(effect: &Effect, f: &File) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::binding::Binding;
+    use crate::file_id::PathIds;
     #[test]
     fn fdinfo_agrees_with_mount_observation() -> Result<()> {
         let dir = File::open(".")?;
-        let observed = Evidence::read(&dir)?;
+        let observed = FileId::read(&dir)?;
         assert_ne!(observed.mount, 0);
         assert_eq!(descriptor_mount(&dir), Some(observed.mount));
         Ok(())
@@ -417,10 +417,10 @@ mod tests {
         std::fs::create_dir(&replacement)?;
         File::create(old.join("item"))?;
         std::fs::hard_link(old.join("item"), replacement.join("item"))?;
-        let (before, _) = Binding::inspect(&root, path)?;
+        let (before, _) = PathIds::inspect(&root, path)?;
         std::fs::rename(&old, d.path().join("moved"))?;
         std::fs::rename(&replacement, &old)?;
-        let (after, _) = Binding::inspect(&root, path)?;
+        let (after, _) = PathIds::inspect(&root, path)?;
         assert_eq!(before.target, after.target);
         assert_ne!(before.parent, after.parent);
         assert!(before.reopen(&root, path).is_err());

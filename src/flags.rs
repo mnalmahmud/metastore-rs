@@ -3,7 +3,7 @@
 #![forbid(unsafe_code)]
 use crate::{
     Result,
-    effect::Effect,
+    change::Change,
     entry::Flags,
     flag_bits::{self as bits, APPEND, FLAGS, IMMUTABLE},
     native::Object,
@@ -30,11 +30,11 @@ pub fn capture(obj: &Object) -> Result<Flags> {
     Ok(out)
 }
 #[derive(Clone, Copy, Debug)]
-pub struct Changes {
+pub struct FlagChanges {
     managed: u32,
     enabled: u32,
 }
-impl Changes {
+impl FlagChanges {
     pub fn read(value: Flags, dir: bool) -> Result<Self> {
         let (mut managed, mut enabled) = (0, 0);
         for (key, on) in value.iter() {
@@ -75,7 +75,7 @@ impl Changes {
 }
 /// One change for every flag that can be set together, then an error for
 /// each part that cannot be.
-pub fn plan(obj: &Object, changes: Changes) -> Result<Vec<Result<Vec<Effect>>>> {
+pub fn plan(obj: &Object, changes: FlagChanges) -> Result<Vec<Result<Vec<Change>>>> {
     let Some((before, fits)) = bits::observe(obj)? else {
         // Without flag support every flag is already clear.
         return if changes.enabled == 0 {
@@ -91,7 +91,7 @@ pub fn plan(obj: &Object, changes: Changes) -> Result<Vec<Result<Vec<Effect>>>> 
         changes.apply(before, |name| fits(name) && (name != INHERIT || projects));
     let (after, impossible) = bits::possible(obj, before, wanted)?;
     let mut out = vec![Ok(Vec::from_iter(
-        (after != before).then_some(Effect::Flags(before, after)),
+        (after != before).then_some(Change::Flags(before, after)),
     ))];
     out.extend(
         missing
@@ -182,8 +182,8 @@ fn write(f: &File, before: u32, after: u32) -> Result<()> {
 
 /// Split only permanent, explicitly requested protection removals. Leave
 /// every other bit alone until metadata work on this object is complete.
-fn order_writes(ops: &mut Vec<Effect>) {
-    let Some(&Effect::Flags(before, after)) = ops.last() else {
+fn order_writes(ops: &mut Vec<Change>) {
+    let Some(&Change::Flags(before, after)) = ops.last() else {
         return;
     };
     let cleared = before & !after & PROTECTION;
@@ -192,19 +192,19 @@ fn order_writes(ops: &mut Vec<Effect>) {
     }
     let intermediate = before & !cleared;
     ops.pop();
-    ops.insert(0, Effect::Flags(before, intermediate));
+    ops.insert(0, Change::Flags(before, intermediate));
     if intermediate != after {
-        ops.push(Effect::Flags(intermediate, after));
+        ops.push(Change::Flags(intermediate, after));
     }
 }
 
 // A retained restriction may block a dependent write. Keep a descriptor
 // until cleanup, even if the name disappears or cancellation is pending.
-struct Restore {
+struct ProtectionGuard {
     file: File,
     retained: u32,
 }
-impl Restore {
+impl ProtectionGuard {
     fn finish(&mut self) -> Result<()> {
         if self.retained == 0 {
             return Ok(());
@@ -221,7 +221,7 @@ impl Restore {
         Ok(())
     }
 }
-impl Drop for Restore {
+impl Drop for ProtectionGuard {
     fn drop(&mut self) {
         if let Err(err) = self.finish() {
             let text = format_args!("cannot set the protecting flags again: {err}");
@@ -230,26 +230,26 @@ impl Drop for Restore {
     }
 }
 
-pub fn with_access<T>(
+pub fn without_protection<T>(
     obj: &Object,
-    mut ops: Vec<Effect>,
+    mut ops: Vec<Change>,
     creating: bool,
-    execute: impl FnOnce(Vec<Effect>) -> Result<T>,
+    execute: impl FnOnce(Vec<Change>) -> Result<T>,
 ) -> Result<T> {
     if !(obj.meta.is_dir() || obj.meta.is_file())
-        || !creating && matches!(ops.as_slice(), [] | [Effect::Flags(..)])
+        || !creating && matches!(ops.as_slice(), [] | [Change::Flags(..)])
     {
         return execute(ops);
     }
     // Only the owner on Windows comes later, and no flag protects anything there.
-    let flags = ops.iter().position(|op| matches!(op, Effect::Flags(..)));
+    let flags = ops.iter().position(|op| matches!(op, Change::Flags(..)));
     debug_assert!(cfg!(windows) || flags.is_none_or(|n| n + 1 == ops.len()));
     let file = obj.access()?;
     let Some(before) = bits::read(file)? else {
         return execute(ops);
     };
     let after = match ops.last() {
-        Some(Effect::Flags(expected, after)) => {
+        Some(Change::Flags(expected, after)) => {
             if before != *expected {
                 return Err("file flags changed".into());
             }
@@ -266,7 +266,7 @@ pub fn with_access<T>(
         order_writes(&mut ops);
         return execute(ops);
     }
-    if let Some(Effect::Flags(start, end)) = ops.last_mut() {
+    if let Some(Change::Flags(start, end)) = ops.last_mut() {
         *start &= !retained;
         *end &= !retained;
     }
@@ -274,12 +274,12 @@ pub fn with_access<T>(
     // Somebody may have taken the protection away on purpose just now. Once it is
     // this run that does so, it is always put back.
     unchanged(file, before)?;
-    let mut restore = Restore {
+    let mut guard = ProtectionGuard {
         file: file.try_clone()?,
         retained,
     };
     let result = write(file, before, before & !retained).and_then(|()| execute(ops));
-    crate::execution::finish(result, restore.finish())
+    crate::execution::combine_errors(result, guard.finish())
 }
 
 // Windows has no flags that protect other metadata.
@@ -292,7 +292,7 @@ mod tests {
         let mut flags = Flags::default();
         flags.insert("nodump", false);
         flags.insert("immutable", true);
-        let changes = Changes::read(flags, false)?;
+        let changes = FlagChanges::read(flags, false)?;
         let bit = |name: &str| FLAGS.iter().find(|row| row.0 == name).unwrap().1;
         let before = bit("nodump") | OTHER;
         let after = changes.apply(before, |_| true);
@@ -301,27 +301,27 @@ mod tests {
         assert_eq!(after, (OTHER, vec!["immutable"]));
         let (directory, ..) = FLAGS.iter().find(|row| row.2).unwrap();
         flags.insert(directory, true);
-        assert!(Changes::read(flags, true).is_ok() && Changes::read(flags, false).is_err());
+        assert!(FlagChanges::read(flags, true).is_ok() && FlagChanges::read(flags, false).is_err());
         Ok(())
     }
     #[test]
     fn protection_switch_preserves_unmanaged_bits_across_other_writes() {
         let (before, after) = (OTHER | IMMUTABLE, OTHER | APPEND);
-        let mut ops = vec![Effect::Mode(0o640), Effect::Flags(before, after)];
+        let mut ops = vec![Change::Mode(0o640), Change::Flags(before, after)];
         order_writes(&mut ops);
         assert!(
             ops == [
-                Effect::Flags(before, OTHER),
-                Effect::Mode(0o640),
-                Effect::Flags(OTHER, after)
+                Change::Flags(before, OTHER),
+                Change::Mode(0o640),
+                Change::Flags(OTHER, after)
             ]
         );
     }
     #[test]
     fn permanent_clear_preserves_other_protection() {
         let before = APPEND | IMMUTABLE;
-        let mut ops = vec![Effect::Mode(0o600), Effect::Flags(before, APPEND)];
+        let mut ops = vec![Change::Mode(0o600), Change::Flags(before, APPEND)];
         order_writes(&mut ops);
-        assert!(ops == [Effect::Flags(before, APPEND), Effect::Mode(0o600)]);
+        assert!(ops == [Change::Flags(before, APPEND), Change::Mode(0o600)]);
     }
 }

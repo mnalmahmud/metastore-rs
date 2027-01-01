@@ -123,7 +123,7 @@ fn publication_recovery_matrix() -> Result<()> {
     Ok(())
 }
 #[test]
-fn protected_publication_tightens_identical_snapshot() -> Result<()> {
+fn private_publication_tightens_identical_snapshot() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let p = dir.path().join("snapshot");
     fs::write(&p, b"same")?;

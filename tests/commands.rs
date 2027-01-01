@@ -43,7 +43,7 @@ fn project(name: &str) -> PathBuf {
 }
 
 #[test]
-fn save_diff_apply() {
+fn save_diff_restore() {
     let t = Tree::new();
     t.run(0, &["save"]);
     t.chmod("item", 0o644);
@@ -467,7 +467,7 @@ fn prune_needs_a_recorded_parent_and_removes_only_empty_directories() {
     assert!(t.path("link").is_symlink() && outside.path().join("empty").exists());
 }
 #[test]
-fn apply_creates_only_recorded_directories() {
+fn restore_creates_only_recorded_directories() {
     let t = Tree::new();
     let new = r#"{"path":"new","type":"dir","perms":"rwx------"}"#;
     let missing = r#"{"path":"new/missing","type":"file"}"#;
@@ -518,7 +518,7 @@ fn round_trip_restores_links_modes_and_flags() {
     assert_eq!(t.snapshot(), before);
 }
 #[test]
-fn apply_repairs_directories_its_owner_cannot_search() {
+fn restore_repairs_directories_its_owner_cannot_search() {
     let t = Tree::new();
     fs::create_dir_all(t.path("a/b")).unwrap();
     fs::create_dir(t.path("shut")).unwrap();
@@ -744,7 +744,7 @@ fn diff_shows_both_values_and_prints_json() {
     assert!(t.run(0, &["diff", "--json"]).stdout.is_empty());
 }
 #[test]
-fn paths_limit_diff_and_apply() {
+fn paths_limit_diff_and_restore() {
     let t = Tree::new();
     for name in ["a", "a-b", "other"] {
         fs::create_dir(t.path(name)).unwrap();
@@ -892,7 +892,7 @@ fn examples_are_written_as_save_would() {
     assert_eq!(count, 3);
 }
 #[test]
-fn dump_shows_all_that_apply_would_restore() {
+fn dump_shows_all_that_would_be_restored() {
     let t = Tree::new();
     write(&t, "item", "");
     // The time is not among the fields, but it is on the line.
@@ -1032,8 +1032,8 @@ fn an_unreadable_folder_does_not_hide_other_differences() {
         text.starts_with("item\n") && text.contains("\nempty/\n"),
         "{text}"
     );
-    let applied = t.run(0, &["restore", "--prune"]);
-    assert_eq!(t.mode("item"), 0o640, "{}", stderr(&applied));
+    let restored = t.run(0, &["restore", "--prune"]);
+    assert_eq!(t.mode("item"), 0o640, "{}", stderr(&restored));
     assert!(!t.path("empty").exists() && !t.path("secret").exists());
     t.chmod("known", 0o700);
 }
@@ -1837,7 +1837,7 @@ const MODE_ONLY: bool = cfg!(any(
     target_os = "macos"
 ));
 #[test]
-fn only_apply_touches_a_file_its_owner_cannot_read() {
+fn only_restore_touches_a_file_its_owner_cannot_read() {
     for mode in [0, 0o200] {
         let t = Tree::new();
         t.chmod("item", mode);
@@ -1914,7 +1914,7 @@ fn unusable_perms_are_named_as_the_reason_to_keep_the_owner() {
     }
 }
 #[test]
-fn append_translation_retains_source_after_either_projection() {
+fn simplifying_append_keeps_the_source_either_way() {
     let t = Tree::new();
     t.record("", &[r#"{"path":"item","type":"file","perms":[{"who":"everyone","allow":["read","append"]}]}"#]);
     for (policy, mode, diff) in [
@@ -1961,7 +1961,7 @@ fn audit_only_preserves_access_and_survives_local_mode_edits() {
     }
 }
 #[test]
-fn rights_that_a_mode_lacks_neither_stop_apply_nor_save() {
+fn rights_that_a_mode_lacks_neither_stop_restore_nor_save() {
     let t = Tree::new();
     for perms in [
         r#"["closed",{"who":"owner","allow":["read","write","read_info","read_xattrs","read_perms","sync"]},"rw-------"]"#,
@@ -2006,7 +2006,7 @@ fn unsupported_parent_policy_blocks_creation_before_mutation() {
     assert_eq!(t.mode("item"), 0o600);
 }
 #[test]
-fn only_apply_opens_a_directory_its_owner_cannot_list() {
+fn only_restore_opens_a_directory_its_owner_cannot_list() {
     let t = Tree::new();
     let parent = t.path("private");
     fs::create_dir(&parent).unwrap();
@@ -2047,7 +2047,7 @@ fn only_apply_opens_a_directory_its_owner_cannot_list() {
     fs::set_permissions(parent, fs::Permissions::from_mode(0o700)).unwrap();
 }
 #[test]
-fn alias_compatibility_depends_on_selected_translation() {
+fn hard_link_compatibility_depends_on_the_simplified_rules() {
     let t = Tree::new();
     let root = t.0.path();
     fs::hard_link(t.path("item"), root.join("link")).unwrap();

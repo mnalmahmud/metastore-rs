@@ -3,7 +3,7 @@
 `.metadata` is text that people commit, review and merge. The files in
 [examples](../examples) show all of it: [git.jsonl](../examples/git.jsonl) an ordinary
 Git repository, [tree.jsonl](../examples/tree.jsonl) nearly every field and
-[exclude.jsonl](../examples/exclude.jsonl) only a header. The tests read and
+[ignore.jsonl](../examples/ignore.jsonl) only a header. The tests read and
 rewrite each of them.
 
 The first line is the header. Every other line is one path, read like this:

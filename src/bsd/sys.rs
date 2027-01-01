@@ -50,7 +50,7 @@ mod owned {
     }
 }
 #[cfg(target_os = "freebsd")]
-pub use super::posix::{acl, set_acl};
+pub use super::freebsd_acl::{acl, set_acl};
 #[cfg(any(target_os = "freebsd", target_os = "macos"))]
 pub use owned::*;
 #[cfg(not(target_os = "freebsd"))]

@@ -2,7 +2,7 @@
 use crate::{Result, accounts::SystemAccounts, snapshot::display};
 #[cfg(target_os = "linux")]
 use crate::{
-    effect::Effect,
+    change::Change,
     identity::{Identity, Role},
 };
 #[cfg(target_os = "linux")]
@@ -70,7 +70,7 @@ pub fn capture(f: &File, a: &SystemAccounts) -> Result<Option<Identity>> {
     a.observed(Role::Project, state.fsx_projid).map(Some)
 }
 #[cfg(target_os = "linux")]
-pub fn plan(f: &File, after: u32) -> Result<Option<Effect>> {
+pub fn plan(f: &File, after: u32) -> Result<Option<Change>> {
     // Btrfs, tmpfs and ext4 without its project feature answer the query but
     // never store a project.
     let before = match sys::get(f)? {
@@ -79,7 +79,7 @@ pub fn plan(f: &File, after: u32) -> Result<Option<Effect>> {
         _ if after == 0 => return Ok(None),
         _ => return Err(unsupported()),
     };
-    Ok((before != after).then_some(Effect::Project(before, after)))
+    Ok((before != after).then_some(Change::Project(before, after)))
 }
 /// Whether an ext4 filesystem can store projects. Kernels before 6.18 do not
 /// say, so there a recorded project keeps showing as a difference.

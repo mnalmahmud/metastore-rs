@@ -3,9 +3,9 @@
 #![forbid(unsafe_code)]
 use crate::{
     Result,
-    binding::{Evidence, Observation},
+    file_id::{FileId, FileStat},
     native::{self, change_mode, observe},
-    permissions::ACCESS,
+    permission_plan::ACCESS,
     report::warn,
     rules,
     signals::Interrupts,
@@ -23,10 +23,10 @@ pub enum Publication {
 }
 type Id = (u64, u64);
 fn id(f: &File) -> io::Result<Id> {
-    Ok(Evidence::read(f)?.node)
+    Ok(FileId::read(f)?.node)
 }
 fn lookup(dir: &File, name: &Path) -> Result<Option<Id>> {
-    match native::evidence_at(dir, name) {
+    match native::file_id_at(dir, name) {
         Ok(found) => Ok(Some(found.node)),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(err) => Err(err.into()),
@@ -48,7 +48,7 @@ fn regular(dir: &File, name: &Path, single: bool, write: bool) -> Result<Option<
 // An inherited default ACL can only make a new snapshot stricter. The
 // candidate already carries it, and its named entries are removed later.
 fn ordinary_mode(parent: &File, initial: u32) -> Result<u32> {
-    let permitted = 0o666 & !native::umask()?;
+    let permitted = 0o666 & !native::probe_umask()?;
     if native::inherits_acl(parent)? {
         return Ok(permitted & initial & 0o600);
     }
@@ -62,7 +62,7 @@ enum OwnAcl {
 }
 impl OwnAcl {
     fn read(f: &File) -> Result<Option<Self>> {
-        Ok(match rules::snapshot(f)? {
+        Ok(match rules::current_acl(f)? {
             Some(acl) => Some(Self::Rules(acl)),
             None => native::attribute(f, ACCESS)?.map(Self::Posix),
         })
@@ -125,7 +125,7 @@ impl Drop for Candidate<'_> {
 }
 #[derive(PartialEq, Eq)]
 struct Stamp {
-    seen: Observation,
+    seen: FileStat,
     flags: Option<u32>,
     acl: Option<OwnAcl>,
 }
@@ -240,7 +240,7 @@ impl Destination {
             stamp,
         })
     }
-    pub fn excluded(&self, id: Id) -> bool {
+    pub fn is_snapshot_or_lock(&self, id: Id) -> bool {
         self.prior == Some(id) || self.lock_id == Some(id)
     }
     /// Whether writing the snapshot or its lock changes the time of this folder.
@@ -281,10 +281,10 @@ impl Destination {
         self.check_lock()?;
         Ok(current)
     }
-    pub fn publish(&self, bytes: &File, protected: bool) -> Result<Publication> {
+    pub fn publish(&self, bytes: &File, private: bool) -> Result<Publication> {
         self.publish_with(
             bytes,
-            protected,
+            private,
             |from, to| native::rename(&self.dir, from, to),
             native::sync_directory,
         )
@@ -292,7 +292,7 @@ impl Destination {
     fn publish_with(
         &self,
         bytes: &File,
-        protected: bool,
+        private: bool,
         rename: impl FnOnce(&Path, &Path) -> io::Result<()>,
         sync: impl FnOnce(&File) -> io::Result<()>,
     ) -> Result<Publication> {
@@ -302,12 +302,12 @@ impl Destination {
         let mut expected_acl = None;
         if let Some(old) = &prior {
             let live = self::mode(old)?;
-            mode = live & if protected { 0o600 } else { 0o777 };
+            mode = live & if private { 0o600 } else { 0o777 };
             let existing_acl = OwnAcl::read(old)?;
             // What only root can see must not stay with somebody else.
-            let foreign = protected && native::is_root() && observe(old)?.1.uid != 0;
-            let adequate = !protected || existing_acl.is_none() && !foreign;
-            if !protected {
+            let foreign = private && native::is_root() && observe(old)?.1.uid != 0;
+            let adequate = !private || existing_acl.is_none() && !foreign;
+            if !private {
                 expected_acl = existing_acl;
             }
             if adequate && mode == live && equal(old, bytes)? {
@@ -315,12 +315,12 @@ impl Destination {
                 return Ok(Publication::Unchanged);
             }
         }
-        crate::budget::require_handles(&self.dir, 2)?;
+        crate::open_file_limit::require_handles(&self.dir, 2)?;
         let tmp = Candidate::new(&self.dir)?;
         let meta = observe(&tmp.file)?.1;
         if let Some(old) = prior {
             let old = observe(&old)?.1;
-            if protected && meta.uid == 0 && old.uid != 0 {
+            if private && meta.uid == 0 && old.uid != 0 {
                 // As for a first save, only root may see what only root can read.
                 warn(
                     Some(&self.name),
@@ -331,10 +331,10 @@ impl Destination {
                 native::chown(&tmp.file, old.uid, old.gid)
                     .map_err(|e| format!("cannot preserve snapshot ownership: {e}"))?;
             }
-        } else if protected {
+        } else if private {
             mode &= meta.mode;
         } else {
-            // One made with sudo must not lock out the owner either. A protected
+            // One made with sudo must not lock out the owner either. A private
             // one stays with root, as it shows what only root can see.
             let _ = native::give_to_owner(&tmp.file, &self.dir);
             mode = ordinary_mode(&self.dir, meta.mode)?;

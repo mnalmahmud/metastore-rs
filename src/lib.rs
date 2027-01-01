@@ -11,18 +11,18 @@
 //!   [restore](Snapshot::restore) it.
 //!
 //! ```no_run
-//! use metastore::{Metastore, Restore, escape};
+//! use metastore::{Metastore, RestoreOptions, escape};
 //!
 //! let etc = Metastore::new("/etc", |warning| eprintln!("warning: {warning}"));
 //! etc.save(&[])?;
 //!
 //! // Later, look at what has changed, and put it back.
 //! let snapshot = etc.read()?;
-//! snapshot.diff(&[], &Restore::default(), |difference| {
+//! snapshot.diff(&[], &RestoreOptions::default(), |difference| {
 //!     println!("{}: {}", escape(&difference.path), difference.property);
 //!     Ok(())
 //! })?;
-//! let restored = snapshot.restore(&["ssh".into()], &Restore::default())?;
+//! let restored = snapshot.restore(&["ssh".into()], &RestoreOptions::default())?;
 //! println!("{} files changed", restored.changed);
 //! # Ok::<(), metastore::Error>(())
 //! ```
@@ -44,11 +44,11 @@
 //! - **A snapshot decides who may use your files.** Only restore one that you trust,
 //!   or look at it first. A [`Snapshot`] does not change after you looked.
 //! - **Nobody gets more access than was recorded,** unless you set
-//!   [`Restore::permissive`].
+//!   [`RestoreOptions::permissive`].
 //! - **One refused change does not stop the others.** The error is then
 //!   [`ErrorKind::Incomplete`], and [`Error::failures`] names the files.
 //! - **Files are never created or deleted.** Missing folders are created, and only
-//!   [`Restore::prune`] removes folders, if they are empty.
+//!   [`RestoreOptions::prune`] removes folders, if they are empty.
 //! - **Names of files can hold anything,** so print them with [`escape`].
 //!
 //! [manual]: https://github.com/mnalmahmud/metastore-rs/blob/main/docs/manual.md
@@ -63,37 +63,38 @@ mod aliases;
 mod attributes;
 #[cfg_attr(windows, allow(dead_code))]
 mod batch;
-mod binding;
 #[cfg(all(unix, not(target_os = "linux")))]
 mod bsd;
-mod budget;
 mod bytes;
 mod capture;
+mod change;
 mod commands;
 mod difference;
-mod effect;
 mod entries;
 mod entry;
 mod execution;
 mod fields;
+mod file_id;
 mod flags;
-mod foreign;
 mod identity;
 mod inspection;
 mod line;
 mod links;
 #[cfg(target_os = "linux")]
 mod linux;
+mod open_file_limit;
 #[cfg_attr(
     any(windows, target_os = "openbsd", target_os = "dragonfly"),
     allow(dead_code)
 )]
 mod ordered;
+mod os_conversion;
 mod path_index;
+mod permission_plan;
 mod permissions;
-mod perms;
+mod perms_json;
 mod plan;
-mod policy;
+mod positions;
 mod project;
 mod reading;
 mod relpath;
@@ -101,18 +102,17 @@ mod report;
 mod security;
 mod selection;
 mod signals;
+mod simplify;
 mod snapshot;
 mod spelling;
 mod storage;
 mod time;
-mod translation;
 mod traversal;
 #[cfg(unix)]
 mod unix;
 #[cfg(windows)]
 mod windows;
 mod wire;
-mod work;
 
 // What each system supplies under the same names.
 #[cfg(all(unix, not(target_os = "linux")))]
@@ -120,9 +120,9 @@ use bsd::{flags as flag_bits, native, rules, xattrs};
 #[cfg(target_os = "linux")]
 use linux::{flags as flag_bits, native, rules, xattrs};
 #[cfg(unix)]
-use unix::protected;
+use unix::lent_access;
 #[cfg(windows)]
-use windows::{flags as flag_bits, native, protected, rules, xattrs};
+use windows::{flags as flag_bits, lent_access, native, rules, xattrs};
 
 use std::{
     fmt, io,
@@ -170,11 +170,11 @@ impl fmt::Debug for Metastore {
     }
 }
 
-/// How [`Snapshot::restore`] restores. Start with `Restore::default()` and change
+/// How [`Snapshot::restore`] restores. Start with `RestoreOptions::default()` and change
 /// what you need.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
-pub struct Restore {
+pub struct RestoreOptions {
     /// Remove extra empty directories beneath recorded directories.
     pub prune: bool,
     /// When an access list has to be simplified, keep all requested access.
@@ -263,12 +263,12 @@ impl Metastore {
     /// Save the first time, and compare later:
     ///
     /// ```no_run
-    /// use metastore::{ErrorKind, Metastore, Restore};
+    /// use metastore::{ErrorKind, Metastore, RestoreOptions};
     ///
     /// let etc = Metastore::new("/etc", |warning| eprintln!("{warning}"));
     /// match etc.read() {
     ///     Err(err) if err.kind() == ErrorKind::NoSnapshot => etc.save(&[])?,
-    ///     snapshot => snapshot?.diff(&[], &Restore::default(), |difference| {
+    ///     snapshot => snapshot?.diff(&[], &RestoreOptions::default(), |difference| {
     ///         println!("{difference:?}");
     ///         Ok(())
     ///     })?,
@@ -293,12 +293,12 @@ impl Metastore {
     /// Undo what another program does to the metadata:
     ///
     /// ```no_run
-    /// use metastore::{Metastore, Restore};
+    /// use metastore::{Metastore, RestoreOptions};
     ///
     /// let site = Metastore::new("/srv/www", |warning| eprintln!("{warning}"));
     /// let before = site.scan(&[])?;
     /// // Run the other program here.
-    /// before.restore(&[], &Restore::default())?;
+    /// before.restore(&[], &RestoreOptions::default())?;
     /// # Ok::<(), metastore::Error>(())
     /// ```
     pub fn scan(&self, paths: &[PathBuf]) -> std::result::Result<Snapshot, Error> {

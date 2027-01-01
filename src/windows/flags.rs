@@ -1,6 +1,6 @@
 //! The attributes that people set, under the names that FreeBSD's flags have in
 //! the snapshot.
-use super::native::{again, inform, information};
+use super::native::{information, reopen_with, set_information};
 use crate::{Result, native::Object};
 use std::{fs::File, io};
 use windows_sys::Win32::Storage::FileSystem::{
@@ -47,7 +47,11 @@ pub fn write(f: &File, bits: u32) -> io::Result<()> {
         },
         ..Default::default()
     };
-    inform(&again(f, FILE_WRITE_ATTRIBUTES)?, FileBasicInfo, &info)
+    set_information(
+        &reopen_with(f, FILE_WRITE_ATTRIBUTES)?,
+        FileBasicInfo,
+        &info,
+    )
 }
 /// The flags of an object and which ones its filesystem has.
 pub fn observe(obj: &Object) -> Result<Option<(u32, impl Fn(&str) -> bool + use<>)>> {

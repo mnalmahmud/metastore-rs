@@ -3,20 +3,20 @@
 use crate::{
     Result,
     attributes::Attributes,
-    effect::Effect,
+    change::Change,
     native::{Object, attribute, change_mode},
-    permissions::ACCESS,
+    permission_plan::ACCESS,
     report::{denied, fail},
 };
 use std::{fs::File, os::unix::fs::MetadataExt};
 
-pub struct Restore {
+pub struct LentAccess {
     file: File,
     mode: u32,
     active: bool,
     acl: Option<Vec<u8>>,
 }
-impl Restore {
+impl LentAccess {
     pub fn finish(&mut self) -> Result<()> {
         // On FreeBSD this run may have given a folder its recorded rules already, for
         // what is made in it. They replaced the temporary mode, so there is nothing
@@ -36,7 +36,7 @@ impl Restore {
         Ok(())
     }
 }
-impl Drop for Restore {
+impl Drop for LentAccess {
     fn drop(&mut self) {
         if self.active
             && let Err(e) = self.finish()
@@ -54,7 +54,7 @@ fn member(gid: u32) -> bool {
 }
 /// Give the owner more rights until the returned guard finishes. Refuse any
 /// object where a chmod could lose something that chmod cannot put back.
-pub fn grant(obj: &Object, rights: u32) -> Result<Restore> {
+pub fn grant(obj: &Object, rights: u32) -> Result<LentAccess> {
     let m = obj.now()?;
     if !(m.is_file() || m.is_dir())
         || m.mode & 0o4000 != 0
@@ -71,7 +71,7 @@ pub fn grant(obj: &Object, rights: u32) -> Result<Restore> {
     // latent named grants intact. Refuse ordered ACLs and integrity labels.
     let acl = attribute(&file, ACCESS)?;
     if let Some(bytes) = &acl {
-        let classes = crate::permissions::decode_acl(bytes, None)?;
+        let classes = crate::permission_plan::decode_acl(bytes, None)?;
         if classes.stat_mode() != mode & 0o777 {
             return Err("access ACL disagrees with the observed mode".into());
         }
@@ -89,17 +89,17 @@ pub fn grant(obj: &Object, rights: u32) -> Result<Restore> {
             return Err(format!("cannot establish absence of {key}").into());
         }
     }
-    let mut restore = Restore {
+    let mut lent = LentAccess {
         file,
         mode,
         active: false,
         acl,
     };
-    change_mode(&restore.file, mode | rights)?;
-    restore.active = true;
-    Ok(restore)
+    change_mode(&lent.file, mode | rights)?;
+    lent.active = true;
+    Ok(lent)
 }
-pub fn open(obj: &Object) -> Result<File> {
+pub fn open_with_lent_access(obj: &Object) -> Result<File> {
     match obj.reopen() {
         Ok(f) => return Ok(f),
         Err(err) if denied(&err) => (),
@@ -108,9 +108,9 @@ pub fn open(obj: &Object) -> Result<File> {
     if obj.now()?.mode != obj.meta.mode {
         return Err("mode changed".into());
     }
-    let mut restore = grant(obj, 0o400)?;
+    let mut lent = grant(obj, 0o400)?;
     let result = obj.reopen().map_err(Into::into);
-    crate::execution::finish(result, restore.finish())
+    crate::execution::combine_errors(result, lent.finish())
 }
 /// Changing a user attribute needs read and write permission even for the
 /// owner, and adding a name needs write permission on the directory.
@@ -119,26 +119,26 @@ pub fn with_write<T>(obj: &Object, change: impl Fn() -> Result<T>) -> Result<T> 
         Err(err) if denied(err.as_ref()) => err,
         result => return result,
     };
-    let Ok(mut restore) = grant(obj, 0o600) else {
+    let Ok(mut lent) = grant(obj, 0o600) else {
         return Err(refused);
     };
     let result = change();
-    crate::execution::finish(result, restore.finish())
+    crate::execution::combine_errors(result, lent.finish())
 }
 /// Reading an attribute needs read permission on the file itself, even
 /// through an open descriptor. Only an object prepared for restore may get it.
-pub fn plan_attributes(obj: &Object, wanted: &Attributes) -> Result<Vec<Result<Vec<Effect>>>> {
+pub fn plan_attributes(obj: &Object, wanted: &Attributes) -> Result<Vec<Result<Vec<Change>>>> {
     let f = obj.view()?;
     let parts = crate::xattrs::plan(f, wanted);
     let refused = |part: &Result<_>| part.as_ref().is_err_and(|err| denied(err.as_ref()));
-    if !obj.prepared || !parts.iter().any(refused) {
+    if !obj.for_restore || !parts.iter().any(refused) {
         return Ok(parts);
     }
-    let Ok(mut restore) = grant(obj, 0o400) else {
+    let Ok(mut lent) = grant(obj, 0o400) else {
         return Ok(parts);
     };
     let parts = crate::xattrs::plan(f, wanted);
-    restore.finish()?;
+    lent.finish()?;
     Ok(parts)
 }
 

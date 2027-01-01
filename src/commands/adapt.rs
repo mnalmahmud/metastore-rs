@@ -3,11 +3,11 @@ use super::*;
 use crate::{
     entry::{Entry, Kind},
     identity::{Identity, Role},
-    policy::{Permissions, Subject},
+    permissions::{Permissions, Subject},
 };
 // Filter only the per-run execution copy. What this system
 // lacks is distinct from what it has but refuses to write.
-pub(super) fn local_intent(entry: &mut Entry, path: &Path, report: bool) {
+pub(super) fn drop_unsupported(entry: &mut Entry, path: &Path, report: bool) {
     let unsupported = |key: &str| {
         if report {
             let text = format_args!("{key}: not supported here");
@@ -80,7 +80,7 @@ fn look(tree: &Tree, p: &Path) -> Result<Option<Object>> {
         Err(err) => Err(err.into()),
     }
 }
-fn noted(p: &Path, done: Converted) -> Option<Permissions> {
+fn warn_if_left_out(p: &Path, done: Converted) -> Option<Permissions> {
     let (policy, left_out) = done?;
     if left_out {
         let from = if cfg!(windows) { "Unix" } else { "Windows" };
@@ -101,8 +101,9 @@ pub(super) fn made_from(
     same: impl Fn(Option<Permissions>) -> Result<bool>,
 ) -> Result<bool> {
     let live = look(tree, p)?;
-    let convert = |permissive| translate(tree, entries, p, entry, live.as_ref(), permissive);
-    let found = convert(false).and_then(|done| same(noted(p, done)));
+    let convert =
+        |permissive| convert_permissions(tree, entries, p, entry, live.as_ref(), permissive);
+    let found = convert(false).and_then(|done| same(warn_if_left_out(p, done)));
     let wider = || same(convert(true)?.map(|(policy, _)| policy));
     if !matches!(found, Ok(true)) && matches!(wider(), Ok(true)) {
         return Ok(true);
@@ -110,7 +111,7 @@ pub(super) fn made_from(
     found
 }
 #[cfg(unix)]
-fn translate(
+fn convert_permissions(
     tree: &Tree,
     _: &Entries,
     _: &Path,
@@ -118,7 +119,7 @@ fn translate(
     live: Option<&Object>,
     permissive: bool,
 ) -> Result<Converted> {
-    use crate::{foreign, identity::resolve};
+    use crate::{identity::resolve, os_conversion};
     let Some(rules) = &entry.windows else {
         return Ok(None);
     };
@@ -133,7 +134,9 @@ fn translate(
         };
         let role = if group { Role::Group } else { Role::Owner };
         let named = |name| Identity::Named { name, id: None };
-        let own = foreign::made(sid).then(|| foreign::short(name)).flatten();
+        let own = os_conversion::made(sid)
+            .then(|| os_conversion::short(name))
+            .flatten();
         let mut found = None;
         for name in a.aliases.on_unix(group, name).cloned().chain(own) {
             match resolve(a, role, &named(name.clone())) {
@@ -150,7 +153,7 @@ fn translate(
             name,
             id: Some(number),
         };
-        use crate::policy::Special;
+        use crate::permissions::Special;
         // The recorded owner comes first, as this run may give the file to them.
         let recorded = entry
             .identity(role)
@@ -165,10 +168,10 @@ fn translate(
         }))
     };
     let mode = live.map_or(0o700, |l| l.meta.mode & 0o7777);
-    foreign::to_unix(rules, entry.kind == Kind::Dir, mode, permissive, account)
+    os_conversion::to_unix(rules, entry.kind == Kind::Dir, mode, permissive, account)
 }
 #[cfg(windows)]
-fn translate(
+fn convert_permissions(
     tree: &Tree,
     entries: &Entries,
     p: &Path,
@@ -177,13 +180,13 @@ fn translate(
     permissive: bool,
 ) -> Result<Converted> {
     use crate::{
-        foreign,
         identity::Sid,
-        policy::{Controls, Rule, Special},
+        os_conversion,
+        permissions::{Controls, Rule, Special},
     };
     let dir = entry.kind == Kind::Dir;
     let unix = match &entry.permissions {
-        Some(unix) if entry.kind.regular() => foreign::plain(unix, dir, permissive)?,
+        Some(unix) if entry.kind.regular() => os_conversion::plain(unix, dir, permissive)?,
         _ => return Ok(None),
     };
     let mut folders = vec![];
@@ -213,7 +216,7 @@ fn translate(
             };
             let sid = Sid::new(sid)?;
             let known = a.sid_name_checked(sid.as_str())?;
-            if listed || foreign::made(&sid) && known.is_some_and(|(_, user)| user != group) {
+            if listed || os_conversion::made(&sid) && known.is_some_and(|(_, user)| user != group) {
                 found = Some(sid);
                 break;
             }
@@ -223,10 +226,10 @@ fn translate(
         };
         let here = Identity::Windows { name: None, sid };
         let who = if group { Subject::Group } else { Subject::User };
-        let enters = folders.iter().all(|q| foreign::enters(q, group, id));
+        let enters = folders.iter().all(|q| os_conversion::enters(q, group, id));
         Ok(Some((who(here), enters)))
     };
-    let (policy, left_out) = foreign::to_windows(&unix, dir, entry.group.as_ref(), account)?;
+    let (policy, left_out) = os_conversion::to_windows(&unix, dir, entry.group.as_ref(), account)?;
     // Such a mode does not say what the rules of a closed file should be. Only
     // undo what an earlier mode gave it, which always names the owner.
     if policy == Permissions::rules(vec![])
@@ -240,12 +243,12 @@ fn translate(
     }
     Ok(Some((policy, left_out)))
 }
-pub(super) fn project_permissions(
+pub(super) fn simplify_permissions(
     tree: &Tree,
     entries: &Entries,
     p: &Path,
     entry: &mut Entry,
-    options: &Restore,
+    options: &RestoreOptions,
     apply: bool,
     verbose: bool,
 ) -> Result<()> {
@@ -253,8 +256,8 @@ pub(super) fn project_permissions(
     if entry.sides().0.is_none() && entry.sides().1.is_some() && !odd {
         // The nearest ones for this kind, unless there is nothing to say about them.
         let live = look(tree, p)?;
-        let done = translate(tree, entries, p, entry, live.as_ref(), options.permissive)?;
-        *entry.sides_mut().0 = noted(p, done);
+        let done = convert_permissions(tree, entries, p, entry, live.as_ref(), options.permissive)?;
+        *entry.sides_mut().0 = warn_if_left_out(p, done);
     }
     let kind = entry.kind;
     let (local, foreign) = entry.sides_mut();
@@ -268,7 +271,7 @@ pub(super) fn project_permissions(
             match Object::inspect(&tree.root, probe) {
                 Ok(mut live) => {
                     if apply {
-                        live.prepare()?;
+                        live.ensure_readable()?;
                     }
                     break crate::rules::direct(policy, &live)?;
                 }
@@ -292,25 +295,25 @@ pub(super) fn project_permissions(
             return Ok(());
         }
     }
-    // Nor can they say what new files get, which `translate` then refuses.
+    // Nor can they say what new files get, which `simplify` then refuses.
     let lacking =
         !kind.lists() && (policy.default.is_some() || !direct_access && policy.mask().is_some());
     if !direct_access && policy.access.is_some() || lacking {
         let permissive = options.permissive;
-        // Audit rules that this object holds itself need no translation.
+        // Audit rules that this object holds itself need no simplification.
         let audit = policy.audit.take();
-        let projection = crate::translation::translate(policy, kind, permissive)?;
+        let simplified = crate::simplify::simplify(policy, kind, permissive)?;
         if apply || verbose {
             let note = format!(
                 "perms: simplified to {}, {}",
-                crate::perms::letters(projection.policy.stat_mode().unwrap_or_default()),
-                projection.report(kind, permissive)
+                crate::perms_json::letters(simplified.policy.stat_mode().unwrap_or_default()),
+                simplified.report(kind, permissive)
             );
             warn(Some(p), note);
         }
         *policy = Permissions {
             audit,
-            ..projection.policy
+            ..simplified.policy
         };
     }
     Ok(())
