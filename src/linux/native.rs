@@ -73,8 +73,17 @@ fn open_segment(root: &File, p: &Path, flags: OFlags) -> std::io::Result<File> {
         flags | OFlags::CLOEXEC | itself,
         Mode::empty(),
         ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS,
-    )?
+    )
+    .map_err(too_old)?
     .into())
+}
+/// Older kernels cannot open a path without following links. A container that
+/// forbids it answers something else.
+fn too_old(err: Errno) -> std::io::Error {
+    match err {
+        Errno::NOSYS => std::io::Error::other("this needs Linux 5.6 or newer"),
+        err => err.into(),
+    }
 }
 pub fn location(file: &File) -> PathBuf {
     format!("/proc/self/fd/{}", file.as_raw_fd()).into()
@@ -398,6 +407,13 @@ pub fn apply(change: &Change, f: &File) -> Result<()> {
 mod tests {
     use super::*;
     use crate::file_id::PathIds;
+    #[test]
+    fn a_kernel_that_is_too_old_is_named() {
+        assert!(too_old(Errno::NOSYS).to_string().contains("Linux 5.6"));
+        // Such as in a container.
+        let err = too_old(Errno::PERM);
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+    }
     #[test]
     fn fdinfo_agrees_with_mount_observation() -> Result<()> {
         let dir = File::open(".")?;

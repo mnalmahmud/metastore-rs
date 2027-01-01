@@ -8,7 +8,7 @@ How we change the code, and what it does not show. [CONTRIBUTING.md](CONTRIBUTIN
 - Report with `fail` if something was not done, which makes the command fail, else with `warn`. Give the path on its own, and the same text for the same problem: programs read it, and `main.rs` counts it. It is shown as `error: PATH: PROPERTY: REASON` if something was not done, else `warning: …`. Print nothing if all went well.
 - If this system cannot hold a value, return `Unsupported`, which is no failure.
 - First look whether we already have it. `grep -rm2 '^//!' src` says what each file is for.
-- Do not add code for older snapshots.
+- Do not add code for older snapshots, or for systems older than [our minimums](#updates).
 - Comments say why, for somebody who never saw the old code. Mark a known limit: `shortcut: <the limit>, <when to change it>`.
 - Write short, plain sentences, also in messages and guides. The repository is public: no private details.
 
@@ -171,8 +171,10 @@ Change the two AUR packages only in `.github/aur`, as each release replaces thos
 | Rust | `rust-toolchain.toml` and `mise.toml`: change both | Renovate |
 | Other tools | `mise.toml` | Renovate |
 | Actions, pinned to exact commits so that nobody can change what they do | `.github/workflows` | Renovate |
-| Versions of the BSDs | `ci.yml`, `release.yml` and `docs/manual.md` | nobody |
+| Versions of the BSDs, macOS and Windows | `ci.yml`, `release.yml` and `docs/manual.md` | nobody |
 | Fedora, for its SELinux policy | `tests/native/linux_guest.sh` | nobody |
+
+We support a version of a system as long as its maker does without paid extensions, and only if it needs no special code. After that, the next minor version may drop it, and its release notes say so. Never block an older system. `docs/manual.md` lists the oldest ones.
 
 FreeBSD, OpenBSD and DragonFly BSD use their own Rust, so `rust-version` in `Cargo.toml` must not be newer than theirs.
 
@@ -181,7 +183,8 @@ FreeBSD, OpenBSD and DragonFly BSD use their own Rust, so `rust-version` in `Car
 Each needs a person or a computer that CI does not have. [Tell us](https://github.com/mnalmahmud/metastore-rs/issues/new/choose) how it went.
 
 - Windows: company (domain) accounts, which need a server of their own, and network drives of other systems, such as Samba. CI only uses a share of the same Windows.
-- Windows versions other than Server 2025 and, on ARM, Windows 11.
+- Windows 11 on `x86_64`. CI has it on ARM, and Server 2022 and 2025 on `x86_64`.
+- Linux 5.14, the oldest that we support. CI has a much newer one.
 - Macs with an Intel processor.
 - Accounts from LDAP: tried once by hand with OpenLDAP, through `nslcd` and through SSSD, but not in CI.
 - FreeBSD's label policies: CI tests that the labels are saved and restored, not what the system then allows. That would cut off the connection to its machine.

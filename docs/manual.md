@@ -23,14 +23,16 @@ newest version. There are downloads for:
 | --- | --- |
 | Linux, Windows | `x86_64`, and `aarch64`, which is ARM |
 | macOS | `aarch64`, which are all Macs with an Apple chip |
-| FreeBSD 15, OpenBSD 8.0, DragonFly BSD 6.4 | `x86_64` |
+| FreeBSD 14 and 15, OpenBSD 8.0, DragonFly BSD 6.4 | `x86_64` |
 
 For anything else, such as a Mac with an Intel processor, build it with `cargo`.
 
 - **Without `curl`:** start the line with `wget -qO-` on Linux, `fetch -o -` on
   FreeBSD and DragonFly BSD, or `ftp -o -` on OpenBSD.
 - **Only for yourself:** end the line with `| PREFIX=~/.local sh`.
-- **Windows** has to be Windows 10 version 1803, Windows Server 2019 or newer.
+- **Oldest supported systems:** Linux 5.14, macOS 15, Windows 11, Windows Server
+  2022, FreeBSD 14, DragonFly BSD 6.4, and only the newest OpenBSD. Older ones may
+  work, but nobody tests them. Linux before 5.6 cannot work. Building needs Rust 1.98.
 - **Uninstall:** delete `/usr/local/bin/metastore`, or on Windows the folder
   `%LOCALAPPDATA%\Programs\metastore-rs`.
 - **By hand:** download the archive for your system from the
