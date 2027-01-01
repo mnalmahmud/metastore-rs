@@ -4,7 +4,7 @@ How we change the code, and what it does not show. [CONTRIBUTING.md](CONTRIBUTIN
 
 ## Code
 
-- The library never prints, uses the current folder or takes over signals, as other programs use it too. Only `main.rs` and its modules `show` and `hooks` read options and print.
+- The library never prints, uses the current folder, takes over signals or changes the umask, as other programs use it too. Only `main.rs` and its modules `show` and `hooks` read options and print.
 - Report with `fail` if something was not done, which makes the command fail, else with `warn`. Give the path on its own, and the same text for the same problem: programs read it, and `main.rs` counts it. It is shown as `error: PATH: PROPERTY: REASON` if something was not done, else `warning: …`. Print nothing if all went well.
 - If this system cannot hold a value, return `Unsupported`, which is no failure.
 - First look whether we already have it. `grep -rm2 '^//!' src` says what each file is for.
@@ -58,6 +58,7 @@ Commits follow [Conventional Commits](https://www.conventionalcommits.org/en/v1.
 - Taking a name off `fields` drops its values at the next `save`, which says on how many lines. Lines that `paths` or `ignore` leave out are dropped too. `diff` and `restore` only skip them.
 - Only the folder of the snapshot decides where its lock is, so that everybody uses the same one. With `GIT_DIR` outside the worktree, `.metadata.lock` therefore lands beside the snapshot and stays there.
 - `gix-ignore` reads the ignore files. With `core.ignoreCase` on, it differs from Git for brackets with one case only, such as `[A]`, or a range that runs backwards. `[Bb]in/` works as in Git.
+- Reading the umask by changing it would give files of other threads the wrong mode. So FreeBSD and macOS 27 tell it, and elsewhere outside Linux we ask `/bin/sh`. Without an answer, a new snapshot is private and a message says so.
 
 ### Accounts
 

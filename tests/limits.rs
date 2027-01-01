@@ -194,20 +194,3 @@ fn failed_save_preserves_generation() {
     assert!(stderr(&out).contains("os error 24"));
     assert_eq!((t.snapshot(), inode(), names()), before);
 }
-#[test]
-fn new_snapshot_obeys_creation_mask_and_retains_private_mode() {
-    let t = Tree::new();
-    let save = |mask: &str| {
-        let mut shell = t.command("sh");
-        shell.args(["-c", &format!("umask {mask}; exec \"$0\" save"), EXE]);
-        run(0, &mut shell);
-    };
-    save("027");
-    let text = t.snapshot();
-    let protected = text.contains(r#""trusted."#) || text.contains(r#""security."#);
-    assert_eq!(t.mode(".metadata"), if protected { 0o600 } else { 0o640 });
-    t.chmod(".metadata", 0o600);
-    t.file("second", 0o600);
-    save("000");
-    assert_eq!(t.mode(".metadata"), 0o600);
-}

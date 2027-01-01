@@ -232,3 +232,25 @@ fn denied_replacement_reports_the_cause_and_keeps_the_snapshot() -> Result<()> {
     assert_eq!(fs::read(path)?, b"original");
     Ok(())
 }
+#[test]
+fn an_unknown_umask_gives_a_private_snapshot_and_a_message() -> Result<()> {
+    use std::sync::{Arc, Mutex};
+    let heard = Arc::new(Mutex::new(vec![]));
+    let listener = heard.clone();
+    let _listening = crate::report::listen(Arc::new(move |m| listener.lock().unwrap().push(m)));
+    assert_eq!(mask_or_private(Ok(0o022), "name".as_ref()), 0o022);
+    assert!(heard.lock().unwrap().is_empty());
+    let mask = mask_or_private(Err("no answer".into()), "name".as_ref());
+    let text = heard.lock().unwrap()[0].to_string();
+    assert!(text.starts_with("name: only you can read it"), "{text}");
+    let home = tempfile::tempdir()?;
+    let dir = native::open_directory(home.path())?;
+    assert_eq!(ordinary_mode(&dir, 0o600, mask)?, 0o600);
+    Ok(())
+}
+#[cfg(unix)]
+#[test]
+fn a_shell_knows_the_umask_too() -> Result<()> {
+    assert_eq!(native::umask_of_shell()?, native::probe_umask()?);
+    Ok(())
+}

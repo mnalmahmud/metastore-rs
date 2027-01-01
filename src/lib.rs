@@ -140,8 +140,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 /// One tree and its snapshot.
 ///
-/// Commands on trees that overlap must not run at the same time. Outside Linux,
-/// `save` changes the creation mask of the whole process for a moment. What the
+/// Commands on trees that overlap must not run at the same time. What the
 /// process may do is looked up once, so do not change its user, groups or
 /// capabilities between commands. On Windows, a thread that acts for somebody else
 /// does so no longer after a command.

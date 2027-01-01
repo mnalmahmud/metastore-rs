@@ -44,6 +44,22 @@ pub fn create_directory(dir: &File, name: &Path) -> io::Result<()> {
 pub fn remove_directory(dir: &File, name: &Path) -> io::Result<()> {
     Ok(fs::unlinkat(dir, name, AtFlags::REMOVEDIR)?)
 }
+/// Ask a shell, which starts with the mask of this process. Not every system can
+/// tell it in another way.
+#[cfg(any(not(target_os = "linux"), test))]
+pub fn umask_of_shell() -> Result<u32> {
+    let out = std::process::Command::new("/bin/sh")
+        .args(["-c", "umask"])
+        // Variables can replace the command.
+        .env_clear()
+        .stdin(std::process::Stdio::null())
+        .output()?;
+    let mask = u32::from_str_radix(str::from_utf8(&out.stdout)?.trim_ascii(), 8)?;
+    if !out.status.success() || mask > 0o777 {
+        return Err("no umask from /bin/sh".into());
+    }
+    Ok(mask)
+}
 /// Make sure that a new name in a directory survives a crash.
 pub fn sync_directory(dir: &File) -> io::Result<()> {
     dir.sync_all()

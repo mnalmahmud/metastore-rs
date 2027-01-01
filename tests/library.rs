@@ -460,3 +460,25 @@ fn settings_keep_the_names_of_accounts() {
     assert_eq!(m.create(&settings).unwrap_err().kind(), ErrorKind::Invalid);
     assert!(!t.path("other").exists());
 }
+
+#[test]
+fn saving_does_not_change_the_files_of_other_threads() {
+    use std::fs;
+    let (t, other) = (Tree::new(), Tree::new());
+    std::thread::scope(|scope| {
+        let saver = scope.spawn(|| {
+            let m = Metastore::new(t.0.path(), |_| ());
+            // Only a new snapshot needs the umask.
+            for _ in 0..200 {
+                m.save(&[]).unwrap();
+                fs::remove_file(t.path(".metadata")).unwrap();
+            }
+        });
+        while !saver.is_finished() {
+            let p = other.path("new");
+            fs::write(&p, "").unwrap();
+            assert_eq!(other.mode("new") & 0o600, 0o600);
+            fs::remove_file(p).unwrap();
+        }
+    });
+}

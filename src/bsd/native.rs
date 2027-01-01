@@ -43,12 +43,9 @@ pub fn open_regular(dir: &File, name: &Path, write: bool) -> Result<Option<File>
     }
     Ok(Some(file))
 }
-/// Only called after inspection workers have joined. Query the mask with a
-/// restrictive temporary value and restore it before any fallible work.
+/// Read the mask, and never by changing it: another thread could make a file just then.
 pub fn probe_umask() -> Result<u32> {
-    let mask = rustix::process::umask(Mode::from_raw_mode(0o777));
-    rustix::process::umask(mask);
-    Ok(mask.as_raw_mode() as u32)
+    super::sys::umask().map_or_else(umask_of_shell, Ok)
 }
 pub fn inherits_acl(dir: &File) -> Result<bool> {
     use crate::permission_plan::{ACCESS, DEFAULT};

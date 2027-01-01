@@ -80,6 +80,32 @@ fn roots_are_sorted_and_overlap_by_component() {
     assert_eq!(paths(&t), ["d", "d/file", "d-extra"]);
 }
 #[test]
+fn new_snapshot_obeys_creation_mask_and_retains_private_mode() {
+    let t = Tree::new();
+    let save = |mask: &str| {
+        let mut shell = t.command("sh");
+        shell.args(["-c", &format!("umask {mask}; exec \"$0\" save"), EXE]);
+        let out = shell.output().unwrap();
+        assert!(out.status.success(), "{}", stderr(&out));
+        assert_eq!(stderr(&out), "");
+    };
+    for (mask, mode) in [
+        ("000", 0o666),
+        ("022", 0o644),
+        ("027", 0o640),
+        ("077", 0o600),
+    ] {
+        let _ = fs::remove_file(t.path(".metadata"));
+        save(mask);
+        let text = t.snapshot();
+        let protected = text.contains(r#""trusted."#) || text.contains(r#""security."#);
+        assert_eq!(t.mode(".metadata"), if protected { 0o600 } else { mode });
+    }
+    t.file("second", 0o600);
+    save("000");
+    assert_eq!(t.mode(".metadata"), 0o600);
+}
+#[test]
 fn what_the_first_line_now_leaves_out_is_dropped() {
     for (change, kept) in [
         (r#","ignore":["*.log","d/"]}"#, &[".", "item"][..]),

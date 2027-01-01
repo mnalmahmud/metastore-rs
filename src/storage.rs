@@ -53,12 +53,20 @@ fn single(file: File) -> Result<File> {
 }
 // An inherited default ACL can only make a new snapshot stricter. The
 // candidate already carries it, and its named entries are removed later.
-fn ordinary_mode(parent: &File, initial: u32) -> Result<u32> {
-    let permitted = 0o666 & !native::probe_umask()?;
+fn ordinary_mode(parent: &File, initial: u32, mask: u32) -> Result<u32> {
+    let permitted = 0o666 & !mask;
     if native::inherits_acl(parent)? {
         return Ok(permitted & initial & 0o600);
     }
     Ok((permitted & 0o066) | (permitted & initial & 0o600))
+}
+/// Without an answer, the new snapshot is private and a message says so.
+fn mask_or_private(probed: Result<u32>, name: &Path) -> u32 {
+    probed.unwrap_or_else(|_| {
+        let text = "only you can read it, as the umask is unknown. Use chmod to change that";
+        warn(Some(name), text);
+        0o077
+    })
 }
 /// The access list of the snapshot file itself.
 #[derive(PartialEq, Eq)]
@@ -353,7 +361,8 @@ impl Destination {
             // One made with sudo must not lock out the owner either. A private
             // one stays with root, as it shows what only root can see.
             let _ = native::give_to_owner(&tmp.file, &self.dir);
-            mode = ordinary_mode(&self.dir, meta.mode)?;
+            let mask = mask_or_private(native::probe_umask(), &self.name);
+            mode = ordinary_mode(&self.dir, meta.mode, mask)?;
             expected_acl = native::new_rules().map(OwnAcl::Rules);
         }
         if let Some(acl) = OwnAcl::read(&tmp.file)? {

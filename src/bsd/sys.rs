@@ -15,6 +15,42 @@ pub fn pseudo(file: &File) -> io::Result<bool> {
             | b"linsysfs"
     ))
 }
+/// The mask for new files, if the system can tell without changing it.
+#[cfg(target_os = "freebsd")]
+pub fn umask() -> Option<u32> {
+    // The last number is the process, and 0 is this one.
+    let name = [libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_UMASK, 0];
+    let mut mask = 0u16;
+    let mut len = size_of_val(&mask);
+    // SAFETY: both lengths are those of the live buffers, and nothing is set.
+    let rc = unsafe {
+        libc::sysctl(
+            name.as_ptr(),
+            name.len() as _,
+            (&raw mut mask).cast(),
+            &mut len,
+            std::ptr::null(),
+            0,
+        )
+    };
+    (rc == 0 && len == size_of_val(&mask)).then_some(mask.into())
+}
+#[cfg(target_os = "macos")]
+pub fn umask() -> Option<u32> {
+    // Only macOS 27 and newer have it, so the program cannot link to it.
+    // SAFETY: the name ends with a zero byte.
+    let found = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"getumask".as_ptr()) };
+    if found.is_null() {
+        return None;
+    }
+    // SAFETY: sys/stat.h declares `mode_t getumask(void)`.
+    let getumask: extern "C" fn() -> libc::mode_t = unsafe { std::mem::transmute(found) };
+    Some(getumask().into())
+}
+#[cfg(not(any(target_os = "freebsd", target_os = "macos")))]
+pub fn umask() -> Option<u32> {
+    None
+}
 #[cfg(any(target_os = "freebsd", target_os = "macos"))]
 mod owned {
     use std::io;

@@ -1,5 +1,5 @@
-# `cargo check-all` runs every test on the release binary. Reading the umask
-# changes it for a moment outside Linux, so the tests must not overlap.
+# `cargo check-all` runs every test on the release binary. They run
+# one after another, as nobody checked outside Linux whether they can overlap.
 [alias]
 check-all = "test --locked --release --no-fail-fast -- --include-ignored --test-threads=1"
 
