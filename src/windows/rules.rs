@@ -346,11 +346,11 @@ fn observe_audit(obj: &Object) -> Result<Option<Acl>> {
 }
 /// Whether two policies set the same rules, whatever the accounts are called.
 pub fn equal(a: &Permissions, b: &Permissions, dir: bool, names: &SystemAccounts) -> Result<bool> {
-    let access = |v: &Permissions| Acl::compile(accesses(v)?, false, dir, names);
+    let access = |v: &Permissions| Acl::compile(accesses(v)?, dir, false, names);
     let none = Rules::default();
     let audit = |v: &Permissions| {
         let rules = v.audit.as_ref().unwrap_or(&none);
-        Acl::compile(rules, true, dir, names)
+        Acl::compile(rules, dir, true, names)
     };
     Ok(access(a)? == access(b)? && audit(a)? == audit(b)?)
 }
@@ -361,7 +361,7 @@ fn accesses(v: &Permissions) -> Result<&Rules> {
 pub fn plan(obj: &Object, v: &Permissions, a: &SystemAccounts, _: u32) -> Result<Vec<Change>> {
     let dir = obj.meta.is_dir();
     let before = Acl::observe(obj.view()?, dir, false)?;
-    let after = Acl::compile(accesses(v)?, false, dir, a)?;
+    let after = Acl::compile(accesses(v)?, dir, false, a)?;
     let change = ListChange::new(before, after, dir);
     Ok(change.map(Change::Rules).into_iter().collect())
 }
@@ -369,7 +369,7 @@ pub fn plan(obj: &Object, v: &Permissions, a: &SystemAccounts, _: u32) -> Result
 pub fn plan_audit(obj: &Object, rules: &Rules, a: &SystemAccounts) -> Result<Option<Change>> {
     let dir = obj.meta.is_dir();
     let before = observe_audit(obj)?.ok_or("only administrators can see them")?;
-    let change = ListChange::new(before, Acl::compile(rules, true, dir, a)?, dir);
+    let change = ListChange::new(before, Acl::compile(rules, dir, true, a)?, dir);
     Ok(change.map(Change::Audit))
 }
 type Row = Entry<Sid>;
@@ -481,8 +481,8 @@ impl Acl {
     }
     pub(super) fn compile(
         rules: &Rules,
-        audit: bool,
         dir: bool,
+        audit: bool,
         a: &SystemAccounts,
     ) -> Result<Self> {
         let rows = Dialect::Nfs4.compile_rows(dir, &rules.rows, |row| account(&row.subject, a))?;

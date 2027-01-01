@@ -18,8 +18,8 @@ use crate::{
 use std::path::Path;
 
 pub fn capture(
-    obj: &Object,
     p: &Path,
+    obj: &Object,
     a: &SystemAccounts,
     history: &Entries,
     fields: Fields,

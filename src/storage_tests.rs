@@ -15,7 +15,7 @@ fn external_edit_blocks_publish_and_replay_stays_pinned() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let p = dir.path().join("snapshot");
     fs::write(&p, b"old")?;
-    let dest = Destination::open(&p, true, false)?;
+    let dest = Destination::open(&p, Usage::Replace)?;
     fs::write(&p, b"new")?;
     let mut intended = tempfile::tempfile()?;
     intended.write_all(b"replacement")?;
@@ -33,30 +33,30 @@ fn only_a_regular_file_with_one_link_is_accepted() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let p = dir.path().join("snapshot");
     fs::create_dir(&p)?;
-    assert!(Destination::open(&p, false, false).is_err());
+    assert!(Destination::open(&p, Usage::Read).is_err());
     fs::remove_dir(&p)?;
     #[cfg(unix)]
     {
         std::os::unix::fs::symlink("elsewhere", &p)?;
-        assert!(Destination::open(&p, false, false).is_err());
+        assert!(Destination::open(&p, Usage::Read).is_err());
         fs::remove_file(&p)?;
         // A blocking open of a FIFO without a writer would hang here.
         let made = std::process::Command::new("mkfifo").arg(&p).status()?;
         assert!(made.success());
-        assert!(Destination::open(&p, false, false).is_err());
+        assert!(Destination::open(&p, Usage::Read).is_err());
         fs::remove_file(&p)?;
     }
     fs::write(&p, b"old")?;
     fs::hard_link(&p, dir.path().join("other"))?;
-    assert!(Destination::open(&p, false, false).is_ok());
-    assert!(Destination::open(&p, true, false).is_err());
+    assert!(Destination::open(&p, Usage::Read).is_ok());
+    assert!(Destination::open(&p, Usage::Replace).is_err());
     Ok(())
 }
 #[test]
 fn absence_must_still_hold_at_publication() -> Result<()> {
     let d = tempfile::tempdir()?;
     let p = d.path().join("snapshot");
-    let dest = Destination::open(&p, true, false)?;
+    let dest = Destination::open(&p, Usage::Replace)?;
     fs::write(&p, b"external")?;
     assert!(dest.publish(&tempfile::tempfile()?, false).is_err());
     assert_eq!(fs::read(&p)?, b"external");
@@ -69,7 +69,7 @@ fn publication_recovery_matrix() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let p = dir.path().join("snapshot");
         fs::write(&p, b"original")?;
-        let dest = Destination::open(&p, true, false)?;
+        let dest = Destination::open(&p, Usage::Replace)?;
         let mut bytes = tempfile::tempfile()?;
         bytes.write_all(b"updated")?;
         let mut synced = false;
@@ -132,13 +132,13 @@ fn private_publication_tightens_identical_snapshot() -> Result<()> {
     let old = stat(&p)?.0;
     let mut data = tempfile::tempfile()?;
     data.write_all(b"same")?;
-    let dest = Destination::open(&p, true, false)?;
+    let dest = Destination::open(&p, Usage::Replace)?;
     assert_eq!(dest.publish(&data, true)?, Publication::Published);
     assert_eq!(stat(&p)?.1, 0o600);
     assert!(OwnAcl::read(&File::open(&p)?)?.is_none());
     assert_ne!(old, stat(&p)?.0);
     drop(dest);
-    let dest = Destination::open(&p, true, false)?;
+    let dest = Destination::open(&p, Usage::Replace)?;
     assert_eq!(dest.publish(&data, true)?, Publication::Unchanged);
     Ok(())
 }
@@ -146,7 +146,7 @@ fn private_publication_tightens_identical_snapshot() -> Result<()> {
 fn replaced_lock_blocks_publication() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let p = dir.path().join("snapshot");
-    let dest = Destination::open(&p, true, false)?;
+    let dest = Destination::open(&p, Usage::Replace)?;
     let lock = dir.path().join("snapshot.lock");
     fs::rename(&lock, dir.path().join("moved"))?;
     fs::write(&lock, b"unrelated")?;
@@ -176,7 +176,7 @@ fn changes_to_identity_mode_or_bytes_block_publication() -> Result<()> {
         #[cfg(unix)]
         chmod(&path, 0o600)?;
         let original = fs::metadata(&path)?;
-        let dest = Destination::open(&path, true, false)?;
+        let dest = Destination::open(&path, Usage::Replace)?;
         let other = dir.path().join("other");
         match edit {
             "identity" => {
@@ -218,7 +218,7 @@ fn denied_replacement_reports_the_cause_and_keeps_the_snapshot() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("snapshot");
     fs::write(&path, b"original")?;
-    let dest = Destination::open(&path, true, false)?;
+    let dest = Destination::open(&path, Usage::Replace)?;
     let mut data = tempfile::tempfile()?;
     data.write_all(b"replacement")?;
     let result = dest.publish_with(

@@ -23,8 +23,6 @@ struct Run<'a> {
     entries: &'a Entries,
     verbose: bool,
     options: &'a crate::RestoreOptions,
-    /// Otherwise only say what would change.
-    apply: bool,
     /// Receives what differs, or what was changed.
     found: Option<&'a mut dyn FnMut(Difference) -> io::Result<()>>,
     /// Entries that differ from the snapshot for this run only.
@@ -55,9 +53,8 @@ pub(super) fn restore(
     tree: &Tree,
     entries: &Entries,
     scope: &[PathBuf],
-    verbose: bool,
     options: &crate::RestoreOptions,
-    apply: bool,
+    verbose: bool,
     found: Option<&mut dyn FnMut(Difference) -> io::Result<()>>,
 ) -> Result<Outcome> {
     let mut run = Run {
@@ -65,7 +62,6 @@ pub(super) fn restore(
         entries,
         verbose,
         options,
-        apply,
         // The reference has to be as short as the others.
         found: found.map(|found| found as _),
         merged: Entries::new(),
@@ -84,7 +80,7 @@ pub(super) fn restore(
     } = run.inspect()?;
     let admitted = run.admit(positions)?;
     tree.check_selection()?;
-    if apply {
+    if tree.apply {
         let ready = run.create(admitted)?;
         let blocked = run.failures.count() != 0;
         let mut removed = vec![];
@@ -183,7 +179,11 @@ pub(super) fn restore(
             "{failed} of {} could not be {}",
             // A folder can fail before anything in it was counted.
             crate::report::entries(all.max(failed)),
-            if apply { "fully restored" } else { "compared" }
+            if tree.apply {
+                "fully restored"
+            } else {
+                "compared"
+            }
         ),
     };
     Err(crate::report::Incomplete(message).into())
@@ -199,7 +199,7 @@ impl<'a> Run<'a> {
     /// A directory without search permission hides everything below it. Let
     /// its owner in until its own turn comes, after all its descendants.
     fn open_directories(&mut self) -> Result<()> {
-        if !self.apply {
+        if !self.tree.apply {
             return Ok(());
         }
         for p in self.entries.keys().filter(|p| self.entries.directory(p)) {
@@ -247,7 +247,7 @@ impl<'a> Run<'a> {
     }
 
     fn inspect(&mut self) -> Result<Inspected<'a>> {
-        let (tree, entries, apply) = (self.tree, self.entries, self.apply);
+        let (tree, entries, apply) = (self.tree, self.entries, self.tree.apply);
         let options = self.options;
         let mut comparisons = Vec::new();
         let mut spellings = Spellings::new(apply);
@@ -395,14 +395,13 @@ impl<'a> Run<'a> {
             }
             let recorded = self.load(p)?;
             let mut entry = recorded.clone();
-            drop_unsupported(&mut entry, p, self.verbose);
+            drop_unsupported(p, &mut entry, self.verbose);
             let simplified = simplify_permissions(
                 self.tree,
                 entries,
                 p,
                 &mut entry,
                 self.options,
-                self.apply,
                 self.verbose,
             );
             let check = match simplified {
@@ -424,7 +423,7 @@ impl<'a> Run<'a> {
                     continue;
                 }
             };
-            for message in crate::identity::fallbacks(&self.tree.accounts, &entry) {
+            for message in crate::identity::fallbacks(&entry, &self.tree.accounts) {
                 warn(Some(p), message);
             }
             if entry != recorded {
@@ -445,7 +444,7 @@ impl<'a> Run<'a> {
         obj: Option<PathIds>,
         unprepared: &Paths<()>,
     ) -> Result<Option<PathIds>> {
-        if !self.apply || obj.is_some() {
+        if !self.tree.apply || obj.is_some() {
             return Ok(None);
         }
         let parent = parent_of(p);
@@ -490,9 +489,9 @@ impl<'a> Run<'a> {
                 };
                 match create_directory(
                     self.tree,
-                    &self.accounts,
-                    p,
                     entries,
+                    p,
+                    &self.accounts,
                     &parents,
                     &self.merged,
                     parent,
@@ -550,11 +549,11 @@ impl<'a> Run<'a> {
             {
                 ids.ok_or("missing prune anchor identity")?
                     .reopen(&tree.root, p)?;
-                prune(tree, entries, p, self.apply, spellings, found, &mut stuck)?;
+                prune(tree, entries, p, spellings, found, &mut stuck)?;
             }
         }
         for (p, reason) in stuck {
-            if self.apply {
+            if self.tree.apply {
                 // The message at the end says how many of all entries failed.
                 self.outcome.entries += usize::from(!entries.contains_key(&p));
                 self.failures.add(&p, reason);
@@ -579,7 +578,7 @@ impl<'a> Run<'a> {
         let e = &self.load(p)?;
         crate::signals::Interrupts::check()?;
         let mut stage = Stage::Execute;
-        if self.apply {
+        if self.tree.apply {
             let mut done = vec![];
             if let Err(err) = self.update(p, id, e, &mut stage, &mut done) {
                 self.failures.record(p, stage, err);

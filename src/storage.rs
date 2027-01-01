@@ -35,15 +35,21 @@ fn lookup(dir: &File, name: &Path) -> Result<Option<Id>> {
 fn mode(f: &File) -> io::Result<u32> {
     Ok(observe(f)?.1.mode & 0o7777)
 }
-/// Open a file to read, or its lock to write.
-fn regular(dir: &File, name: &Path, single: bool, write: bool) -> Result<Option<File>> {
-    let Some(file) = native::open_regular(dir, name, write)? else {
-        return Ok(None);
-    };
-    if single && observe(&file)?.1.links != 1 {
+/// What a command does with the snapshot file.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Usage {
+    Read,
+    /// Replace it, which takes the lock.
+    Replace,
+    /// Only keep it out of what is recorded.
+    LeaveOut,
+}
+/// Replacing one name of a file would leave the others behind.
+fn single(file: File) -> Result<File> {
+    if observe(&file)?.1.links != 1 {
         return Err("expected a file with a single link for writing".into());
     }
-    Ok(Some(file))
+    Ok(file)
 }
 // An inherited default ACL can only make a new snapshot stricter. The
 // candidate already carries it, and its named entries are removed later.
@@ -158,7 +164,8 @@ pub struct Destination {
     stamp: Option<Stamp>,
 }
 impl Destination {
-    pub fn open(p: &Path, writer: bool, live: bool) -> Result<Self> {
+    pub fn open(p: &Path, usage: Usage) -> Result<Self> {
+        let writer = usage == Usage::Replace;
         let base = crate::relpath::parent_of(p).canonicalize()?;
         let dir = native::open_directory(&base)?;
         let name = PathBuf::from(p.file_name().ok_or("invalid snapshot path")?);
@@ -175,8 +182,8 @@ impl Destination {
                 }
                 Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
                     // NFS grants an exclusive lock only on a writable handle.
-                    regular(&lock_dir, &lock_name, true, true)
-                        .and_then(|f| f.ok_or_else(|| "file disappeared".into()))
+                    native::open_regular(&lock_dir, &lock_name, true)
+                        .and_then(|f| single(f.ok_or("file disappeared")?))
                         .map_err(|err| {
                             let path = lock_base.join(&lock_name);
                             format!("cannot open the lock {}: {err}", path.display())
@@ -200,7 +207,14 @@ impl Destination {
         };
         let prior = lookup(&dir, &name)?;
         let mut stamp = None;
-        let original = if !live && let Some(f) = regular(&dir, &name, writer, false)? {
+        let file = match usage {
+            Usage::LeaveOut => None,
+            Usage::Read => native::open_regular(&dir, &name, false)?,
+            Usage::Replace => native::open_regular(&dir, &name, false)?
+                .map(single)
+                .transpose()?,
+        };
+        let original = if let Some(f) = file {
             let (found, before) = observe(&f)?;
             if writer {
                 stamp = Some(Stamp::read(&f)?);
@@ -256,7 +270,9 @@ impl Destination {
     }
     fn check(&self) -> Result<Option<File>> {
         self.check_lock()?;
-        let current = regular(&self.dir, &self.name, true, false)?;
+        let current = native::open_regular(&self.dir, &self.name, false)?
+            .map(single)
+            .transpose()?;
         match (&current, &self.original) {
             (Some(f), Some(old)) => {
                 if Some(id(f)?) != self.prior {

@@ -10,7 +10,6 @@ pub(super) fn prune(
     tree: &Tree,
     entries: &Entries,
     root: &Path,
-    remove: bool,
     spellings: &mut Spellings,
     found: &mut Vec<PathBuf>,
     stuck: &mut std::collections::BTreeMap<PathBuf, String>,
@@ -29,7 +28,7 @@ pub(super) fn prune(
         return Err("mount identity unavailable for pruning".into());
     }
     let stuck = std::cell::RefCell::new(stuck);
-    Traversal::new(remove).postorder(
+    Traversal::new(tree.apply).postorder(
         root,
         true,
         |p, _| {
@@ -69,7 +68,7 @@ pub(super) fn prune(
                 if !current.meta.is_dir() || current.file_id != before {
                     return Err("directory replaced".into());
                 }
-                if remove {
+                if tree.apply {
                     current.ensure_readable()?;
                 }
                 let mut left = 0;
@@ -80,7 +79,7 @@ pub(super) fn prune(
                 if left != gone {
                     return Ok(());
                 }
-                if !remove {
+                if !tree.apply {
                     found.push(p.into());
                     *ancestor += 1;
                     return Ok(());
@@ -129,7 +128,7 @@ fn parent_changes(obj: &Object, e: &Entry, accounts: &SystemAccounts) -> Result<
     }
     #[cfg(target_os = "linux")]
     if let Some(v) = &e.project {
-        let id = resolve(accounts, Role::Project, v)?;
+        let id = resolve(Role::Project, v, accounts)?;
         let change = crate::project::plan(obj.access()?, id);
         out.extend(available(change.map(Vec::from_iter))?);
     }
@@ -157,7 +156,7 @@ fn parent_changes(obj: &Object, e: &Entry, accounts: &SystemAccounts) -> Result<
         if setgid != 0
             && let Some(group) = &e.group
         {
-            let gid = resolve(accounts, Role::Group, group)?;
+            let gid = resolve(Role::Group, group, accounts)?;
             if gid != obj.meta.gid {
                 out.push(Change::Group(gid));
                 group_changed = true;
@@ -184,10 +183,10 @@ fn parent_changes(obj: &Object, e: &Entry, accounts: &SystemAccounts) -> Result<
 }
 pub(super) fn create_directory(
     tree: &Tree,
+    entries: &Entries,
+    p: &Path,
     // Looked up later than those of the tree, to notice what changed.
     fresh: &SystemAccounts,
-    p: &Path,
-    entries: &Entries,
     parents: &[(&Path, PathIds)],
     prepared: &Entries,
     external: Option<PathIds>,

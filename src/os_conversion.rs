@@ -408,7 +408,8 @@ pub fn to_windows(
 /// Whether an account gets through a folder with these permissions. What nobody
 /// recorded does not stop it.
 #[cfg(any(windows, test))]
-pub fn enters(folder: &crate::entry::Entry, group: bool, id: &Identity) -> bool {
+pub fn enters(folder: &crate::entry::Entry, role: crate::identity::Role, id: &Identity) -> bool {
+    let group = role == crate::identity::Role::Group;
     let Some(v) = &folder.permissions else {
         return true;
     };
@@ -584,6 +585,7 @@ mod tests {
     }
     #[test]
     fn a_closed_folder_stops_who_may_not_enter() {
+        use crate::identity::Role;
         let folder = |perms: Value, owner: Option<u32>, group: Option<u32>| {
             let kind = crate::entry::Kind::Dir;
             let mut e = crate::entry::Entry::new("a".as_ref(), kind).unwrap();
@@ -592,30 +594,34 @@ mod tests {
             e
         };
         let devs = Identity::Id(2000);
-        assert!(enters(&folder(json!("rwx--x--x"), None, None), true, &devs));
+        assert!(enters(
+            &folder(json!("rwx--x--x"), None, None),
+            Role::Group,
+            &devs
+        ));
         let closed = folder(json!("rwxr-x---"), None, Some(2000));
-        assert!(enters(&closed, true, &devs) && !enters(&closed, false, &devs));
+        assert!(enters(&closed, Role::Group, &devs) && !enters(&closed, Role::Owner, &devs));
         let hidden = folder(json!("rwx---r-x"), None, Some(2000));
-        assert!(!enters(&hidden, true, &devs));
+        assert!(!enters(&hidden, Role::Group, &devs));
         let own = |mode: &str| folder(json!(mode), Some(2000), None);
         let mine = own("rwx------");
-        assert!(enters(&mine, false, &devs) && !enters(&mine, true, &devs));
-        assert!(!enters(&own("---rwxrwx"), false, &devs));
+        assert!(enters(&mine, Role::Owner, &devs) && !enters(&mine, Role::Group, &devs));
+        assert!(!enters(&own("---rwxrwx"), Role::Owner, &devs));
         let masked = folder(json!([{"limit":"r--"}, "rwxrwx---"]), None, Some(2000));
-        assert!(!enters(&masked, true, &devs));
+        assert!(!enters(&masked, Role::Group, &devs));
         let grant = |limit: &str| {
             let perms = json!([{"group":2000,"allow":"r-x"}, {"limit":limit}, "rwx------"]);
             folder(perms, None, None)
         };
         let granted = grant("r-x");
-        assert!(enters(&granted, true, &devs) && !enters(&granted, false, &devs));
-        assert!(!enters(&grant("r--"), true, &devs));
+        assert!(enters(&granted, Role::Group, &devs) && !enters(&granted, Role::Owner, &devs));
+        assert!(!enters(&grant("r--"), Role::Group, &devs));
         // Rules of FreeBSD or macOS count as well.
         let ordered = folder(json!([{"who":"owner","allow":["read","exec"]}]), None, None);
-        assert!(!enters(&ordered, true, &devs) && !enters(&ordered, false, &devs));
+        assert!(!enters(&ordered, Role::Group, &devs) && !enters(&ordered, Role::Owner, &devs));
         let mut nothing = granted;
         nothing.permissions = None;
-        assert!(enters(&nothing, true, &devs));
+        assert!(enters(&nothing, Role::Group, &devs));
     }
     fn unix(rows: Value, dir: bool, live: u32) -> Option<(u32, bool)> {
         let v = sample::windows(rows);

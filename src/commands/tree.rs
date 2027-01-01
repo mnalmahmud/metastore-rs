@@ -188,7 +188,7 @@ impl Tree {
             Walk::Save(old) => Some(old),
             _ => None,
         };
-        Traversal::new(self.lend_access).postorder(
+        Traversal::new(self.apply).postorder(
             p,
             false,
             |p, id| {
@@ -390,7 +390,7 @@ impl Tree {
 /// Keep what the other kind of system recorded. Record the rules of Windows only
 /// if they are not what the permissions of Unix become there.
 #[cfg(windows)]
-fn keep_foreign(old: &Entries, tree: &Tree, p: &Path, v: &Entry, e: &mut Entry) -> Result<()> {
+fn keep_foreign(tree: &Tree, old: &Entries, p: &Path, v: &Entry, e: &mut Entry) -> Result<()> {
     e.permissions.clone_from(&v.permissions);
     // Another name for the same account is no change.
     if let (Some(recorded), Some(live)) = (&v.windows_owner, &e.windows_owner)
@@ -422,7 +422,7 @@ fn keep_foreign(old: &Entries, tree: &Tree, p: &Path, v: &Entry, e: &mut Entry) 
     Ok(())
 }
 #[cfg(unix)]
-fn keep_foreign(old: &Entries, tree: &Tree, p: &Path, v: &Entry, e: &mut Entry) -> Result<()> {
+fn keep_foreign(tree: &Tree, old: &Entries, p: &Path, v: &Entry, e: &mut Entry) -> Result<()> {
     e.windows_owner.clone_from(&v.windows_owner);
     // Without rules of its own the file can follow the mode from now on.
     if v.permissions.is_none() && v.windows == Some(Permissions::rules(vec![])) {
@@ -447,11 +447,11 @@ fn keep_foreign(old: &Entries, tree: &Tree, p: &Path, v: &Entry, e: &mut Entry) 
     Ok(())
 }
 pub(super) fn reconcile(
+    tree: &Tree,
+    fields: Fields,
+    scope: &[PathBuf],
     old: &Entries,
     new: &mut Entries,
-    tree: &Tree,
-    scope: &[PathBuf],
-    fields: Fields,
     first: bool,
 ) -> Result<usize> {
     let mut changed = 0;
@@ -528,7 +528,7 @@ pub(super) fn reconcile(
                 continue;
             };
             let number = live.number();
-            match resolve(&tree.accounts, role, id) {
+            match resolve(role, id, &tree.accounts) {
                 Ok(id) if Some(id) != number => (),
                 Ok(_) => {
                     let mut id = id.clone();
@@ -596,8 +596,8 @@ pub(super) fn reconcile(
             };
             *e.sides_mut().0 = Some(updated);
         }
-        keep_foreign(old, tree, p, v, e)?;
-        for message in crate::identity::fallbacks(&tree.accounts, e) {
+        keep_foreign(tree, old, p, v, e)?;
+        for message in crate::identity::fallbacks(e, &tree.accounts) {
             warn(Some(p), message);
         }
         // What a line leaves out has more than one form here.

@@ -92,7 +92,7 @@ impl ClassAcl {
     fn read(classes: &Classes, special: u32, accounts: &SystemAccounts) -> Result<Self> {
         let mut grants = BTreeMap::new();
         for grant in &classes.grants {
-            let id = resolve(accounts, grant.role(), &grant.id)?;
+            let id = resolve(grant.role(), &grant.id, accounts)?;
             let id = if grant.group {
                 Grantee::Group(id)
             } else {

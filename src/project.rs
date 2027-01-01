@@ -168,7 +168,7 @@ mod tests {
         let map = Projects::parse(b"# local mappings\nzero:0\nbuild:42\n")?;
         assert!(a.projects.set(Ok(map)).is_ok());
         let resolve =
-            |v| crate::identity::resolve(&a, Role::Project, &serde_json::from_value(v).unwrap());
+            |v| crate::identity::resolve(Role::Project, &serde_json::from_value(v).unwrap(), &a);
         assert_eq!(resolve(json!(["zero", 42]))?, 0);
         assert_eq!(resolve(json!(["build", 0]))?, 42);
         assert!(

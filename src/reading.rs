@@ -49,8 +49,8 @@ impl Settings {
             paths: h.paths.clone(),
             ignore: h.ignore.iter().map(|name| name.encode()).collect(),
             skip_mounts: h.skip_mounts,
-            user_aliases: h.aliases.lists(false),
-            group_aliases: h.aliases.lists(true),
+            user_aliases: h.aliases.lists(crate::identity::Role::Owner),
+            group_aliases: h.aliases.lists(crate::identity::Role::Group),
         }
     }
     /// The same checks as for a file decide what is valid.

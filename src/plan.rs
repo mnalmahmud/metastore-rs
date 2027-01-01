@@ -85,7 +85,7 @@ fn identity(
     let Some(v) = e.identity(role) else {
         return (IdentityState::Unrecorded, None);
     };
-    match resolve(a, role, v) {
+    match resolve(role, v, a) {
         Ok(id) => (IdentityState::Established, (id != live).then_some(id)),
         Err(err) => (plan.refuse(component, err), None),
     }
@@ -198,7 +198,7 @@ pub fn plan(obj: &Object, e: &Entry, a: &SystemAccounts, refused: Option<Identit
     #[cfg(target_os = "linux")]
     if let Some(v) = &e.project {
         let project =
-            resolve(a, Role::Project, v).and_then(|id| crate::project::plan(obj.view()?, id));
+            resolve(Role::Project, v, a).and_then(|id| crate::project::plan(obj.view()?, id));
         plan.family(Component::Project, project.map(Vec::from_iter));
     }
     if !e.security.labels.is_empty() {

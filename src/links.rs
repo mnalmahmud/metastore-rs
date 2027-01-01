@@ -21,7 +21,7 @@ pub fn merge(state: &mut Entry, other: &Entry, a: &SystemAccounts, permissive: b
         let theirs = other.identity(role);
         if let (Some(left), Some(right)) = (&*mine, theirs)
             && left != right
-            && resolve(a, role, left)? != resolve(a, role, right)?
+            && resolve(role, left, a)? != resolve(role, right, a)?
         {
             return Err(format!("incompatible {} requirements", role.key()).into());
         }

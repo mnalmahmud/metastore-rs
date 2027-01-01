@@ -162,7 +162,7 @@ struct Found<'a> {
     rows: Vec<Difference>,
 }
 impl Found<'_> {
-    fn add(&mut self, of: Component, name: Option<String>, now: Value, saved: Value) {
+    fn add(&mut self, of: Component, name: Option<String>, saved: Value, now: Value) {
         if now != saved {
             self.rows.push(Difference {
                 name,
@@ -199,40 +199,40 @@ pub(crate) fn find(
         match change {
             Change::Owner(_) => {
                 let id = accounts.observed(Role::Owner, obj.meta.uid)?;
-                found.add(of, None, json!(id), json!(e.owner));
+                found.add(of, None, json!(e.owner), json!(id));
             }
             Change::Group(_) => {
                 let id = accounts.observed(Role::Group, obj.meta.gid)?;
-                found.add(of, None, json!(id), json!(e.group));
+                found.add(of, None, json!(e.group), json!(id));
             }
             #[cfg(windows)]
             Change::WindowsOwner(before, _) => {
                 let (id, _) = crate::rules::identity(before.clone(), accounts)?;
-                found.add(of, None, json!(id), json!(e.windows_owner));
+                found.add(of, None, json!(e.windows_owner), json!(id));
             }
             Change::Mode(mode) if mode_only => {
                 let mode = crate::perms_json::letters(*mode);
-                found.add(of, None, letters(obj.meta.mode), mode.into());
+                found.add(of, None, mode.into(), letters(obj.meta.mode));
             }
             Change::Project(before, _) => {
                 let id = accounts.observed(Role::Project, *before)?;
-                found.add(of, None, json!(id), json!(e.project));
+                found.add(of, None, json!(e.project), json!(id));
             }
             Change::Flags(before, after) => {
                 for (name, on) in crate::flags::changed(*before, *after) {
-                    found.add(of, Some(name.into()), json!(!on), json!(on));
+                    found.add(of, Some(name.into()), json!(on), json!(!on));
                 }
             }
             Change::Attr(batch) => {
                 for (name, change) in crate::xattrs::changes(batch) {
                     let value = |v: &Option<Vec<u8>>| json!(v.as_deref().map(RawBytes::from));
-                    found.add(of, Some(name), value(&change.before), value(&change.after));
+                    found.add(of, Some(name), value(&change.after), value(&change.before));
                 }
             }
-            Change::Time(before, after) => found.add(of, None, json!(before), json!(after)),
+            Change::Time(before, after) => found.add(of, None, json!(after), json!(before)),
             Change::Label(label, before, after) => {
                 let value = |v: &Option<Vec<u8>>| json!(v.as_deref().map(RawBytes::from));
-                found.add(of, Some(label.key().into()), value(before), value(after));
+                found.add(of, Some(label.key().into()), value(after), value(before));
             }
             // One access list can need several changes.
             _ if found.has(of) => (),
@@ -241,8 +241,8 @@ pub(crate) fn find(
                     let families = [Fields::PERMS, Fields::LOG, Fields::CAPS];
                     let families = Fields::new(&families);
                     crate::capture::capture(
-                        obj,
                         p,
+                        obj,
                         accounts,
                         &Entries::new(),
                         families,
@@ -250,7 +250,7 @@ pub(crate) fn find(
                     )
                 });
                 if let Ok(live) = live {
-                    captured(&mut found, of, live, e);
+                    captured(&mut found, of, e, live);
                 }
             }
         }
@@ -295,7 +295,7 @@ fn simple(e: &Entry) -> bool {
     let policy = e.sides().0.as_ref();
     policy.is_none_or(|v| !v.ordered() && v.mask().is_none())
 }
-fn captured(found: &mut Found, of: Component, live: &Entry, e: &Entry) {
+fn captured(found: &mut Found, of: Component, e: &Entry, live: &Entry) {
     match of {
         Component::Perms => {
             let (Some(live), Some(wanted)) = (live.sides().0, e.sides().0) else {
@@ -313,20 +313,20 @@ fn captured(found: &mut Found, of: Component, live: &Entry, e: &Entry) {
                     PermsJson::unix(v)
                 })
             };
-            found.add(of, None, shown(&live), shown(wanted));
+            found.add(of, None, shown(wanted), shown(&live));
         }
         Component::Default => {
             let shown = |e: &Entry| {
                 let default = e.permissions.as_ref().and_then(|v| v.default.as_deref());
                 json!(default.map(PermsJson::default))
             };
-            found.add(of, None, shown(live), shown(e));
+            found.add(of, None, shown(e), shown(live));
         }
         Component::Caps => {
             if let (Some(live), Some(wanted)) =
                 (live.security.capabilities, e.security.capabilities)
             {
-                found.add(of, None, json!(live), json!(wanted));
+                found.add(of, None, json!(wanted), json!(live));
             }
         }
         _ => (),

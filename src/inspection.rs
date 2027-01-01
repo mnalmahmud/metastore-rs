@@ -60,7 +60,7 @@ impl Request {
     ) -> Result<Captured> {
         self.stable(root, |obj| {
             let mut notices = Vec::new();
-            let mut e = crate::capture::capture(obj, &self.path, a, history, fields, &mut notices)?;
+            let mut e = crate::capture::capture(&self.path, obj, a, history, fields, &mut notices)?;
             fields.trim(&mut e);
             Ok(Captured { record: e, notices })
         })

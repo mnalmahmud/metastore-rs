@@ -8,7 +8,7 @@ use crate::{
     entry::Kind,
     file_id::FileId,
     native::file_id_at,
-    storage::{Destination, Publication},
+    storage::{Destination, Publication, Usage},
     time::Time,
 };
 use serde_json::{Value, json};
@@ -37,7 +37,7 @@ fn icacls(path: &Path, args: &[&str]) -> Result<()> {
 fn publish(p: &Path, text: &str, private: bool) -> Result<Publication> {
     let mut data = tempfile::tempfile()?;
     data.write_all(text.as_bytes())?;
-    Destination::open(p, true, false)?.publish(&data, private)
+    Destination::open(p, Usage::Replace)?.publish(&data, private)
 }
 
 #[test]
@@ -279,8 +279,8 @@ fn rules_are_recorded_and_compared() -> Result<()> {
         .open(t.path("Sub/item"))?;
     Acl::compile(
         &gone.access.unwrap(),
-        false,
-        false,
+        false, // no folder
+        false, // not for the log
         &SystemAccounts::default(),
     )?
     .write(&file, false)?;

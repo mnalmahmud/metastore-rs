@@ -293,12 +293,12 @@ impl fmt::Display for Unresolved {
         }
     }
 }
-pub fn resolve(a: &SystemAccounts, role: Role, v: &Identity) -> Result<u32> {
-    let (id, _) = lookup(a, role, v)?;
+pub fn resolve(role: Role, v: &Identity, a: &SystemAccounts) -> Result<u32> {
+    let (id, _) = lookup(role, v, a)?;
     role.check_assignment(id)
 }
 /// Describe each identity in the entry that relies on its stored number.
-pub fn fallbacks(a: &SystemAccounts, e: &Entry) -> Vec<String> {
+pub fn fallbacks(e: &Entry, a: &SystemAccounts) -> Vec<String> {
     if cfg!(windows) {
         // Numbers from Unix are only kept there, never used.
         return vec![];
@@ -322,7 +322,7 @@ pub fn fallbacks(a: &SystemAccounts, e: &Entry) -> Vec<String> {
     });
     let mut found: Vec<_> = recorded
         .chain(grants)
-        .filter_map(|(role, v)| match (v, lookup(a, role, v)) {
+        .filter_map(|(role, v)| match (v, lookup(role, v, a)) {
             (Identity::Named { name, .. }, Ok((id, true))) => Some(format!(
                 "{}: no {} on this system, using number {id}",
                 role.noun(),
@@ -336,7 +336,7 @@ pub fn fallbacks(a: &SystemAccounts, e: &Entry) -> Vec<String> {
     found
 }
 // The flag reports a stored number used in place of an absent name.
-fn lookup(a: &SystemAccounts, role: Role, v: &Identity) -> Result<(u32, bool)> {
+fn lookup(role: Role, v: &Identity, a: &SystemAccounts) -> Result<(u32, bool)> {
     let (name, id) = match v {
         Identity::Id(id) => return Ok((*id, false)),
         Identity::Named { name, id } => (name, *id),
@@ -348,7 +348,7 @@ fn lookup(a: &SystemAccounts, role: Role, v: &Identity) -> Result<(u32, bool)> {
     let mut several = vec![];
     if role != Role::Project {
         let mut here = vec![];
-        for other in a.aliases.on_unix(role == Role::Group, name) {
+        for other in a.aliases.on_unix(role, name) {
             if let Some(id) = a.id(role, other.as_bytes())? {
                 here.push(id);
                 several.push(other.encode());

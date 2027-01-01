@@ -7,7 +7,7 @@ use crate::{
 };
 // Filter only the per-run execution copy. What this system
 // lacks is distinct from what it has but refuses to write.
-pub(super) fn drop_unsupported(entry: &mut Entry, path: &Path, report: bool) {
+pub(super) fn drop_unsupported(path: &Path, entry: &mut Entry, report: bool) {
     let unsupported = |key: &str| {
         if report {
             let text = format_args!("{key}: not supported here");
@@ -138,8 +138,8 @@ fn convert_permissions(
             .then(|| os_conversion::short(name))
             .flatten();
         let mut found = None;
-        for name in a.aliases.on_unix(group, name).cloned().chain(own) {
-            match resolve(a, role, &named(name.clone())) {
+        for name in a.aliases.on_unix(role, name).cloned().chain(own) {
+            match resolve(role, &named(name.clone()), a) {
                 Ok(number) => found = Some((name, number)),
                 Err(err) if err.is::<crate::identity::Unresolved>() => continue,
                 Err(err) => return Err(err),
@@ -158,7 +158,7 @@ fn convert_permissions(
         let recorded = entry
             .identity(role)
             .as_ref()
-            .and_then(|id| resolve(a, role, id).ok());
+            .and_then(|id| resolve(role, id, a).ok());
         let owned = recorded.or(live.map(|l| if group { l.meta.gid } else { l.meta.uid }));
         Ok(Some(match (owned == Some(number), group) {
             (true, false) => Subject::Special(Special::Owner),
@@ -201,10 +201,11 @@ fn convert_permissions(
         let Identity::Named { name, .. } = id else {
             return Ok(None);
         };
+        let role = if group { Role::Group } else { Role::Owner };
         let mut found = None;
         for (name, listed) in a
             .aliases
-            .on_windows(group, name)
+            .on_windows(role, name)
             .map(|name| (name, true))
             .chain([(name, false)])
         {
@@ -226,7 +227,7 @@ fn convert_permissions(
         };
         let here = Identity::Windows { name: None, sid };
         let who = if group { Subject::Group } else { Subject::User };
-        let enters = folders.iter().all(|q| os_conversion::enters(q, group, id));
+        let enters = folders.iter().all(|q| os_conversion::enters(q, role, id));
         Ok(Some((who(here), enters)))
     };
     let (policy, left_out) = os_conversion::to_windows(&unix, dir, entry.group.as_ref(), account)?;
@@ -249,7 +250,6 @@ pub(super) fn simplify_permissions(
     p: &Path,
     entry: &mut Entry,
     options: &RestoreOptions,
-    apply: bool,
     verbose: bool,
 ) -> Result<()> {
     let odd = cfg!(windows) && entry.unknown.contains(crate::fields::Fields::WINDOWS_PERMS);
@@ -270,7 +270,7 @@ pub(super) fn simplify_permissions(
         loop {
             match Object::inspect(&tree.root, probe) {
                 Ok(mut live) => {
-                    if apply {
+                    if tree.apply {
                         live.ensure_readable()?;
                     }
                     break crate::rules::direct(policy, &live)?;
@@ -303,7 +303,7 @@ pub(super) fn simplify_permissions(
         // Audit rules that this object holds itself need no simplification.
         let audit = policy.audit.take();
         let simplified = crate::simplify::simplify(policy, kind, permissive)?;
-        if apply || verbose {
+        if tree.apply || verbose {
             let note = format!(
                 "perms: simplified to {}, {}",
                 crate::perms_json::letters(simplified.policy.stat_mode().unwrap_or_default()),

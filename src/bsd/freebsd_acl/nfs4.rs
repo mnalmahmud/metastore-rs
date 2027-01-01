@@ -208,8 +208,8 @@ fn principal(row: &Rule, accounts: &SystemAccounts) -> Result<Principal> {
         Subject::Special(Special::Owner) => Principal::Owner,
         Subject::Special(Special::Group) => Principal::Group,
         Subject::Special(Special::Everyone) => Principal::Everyone,
-        Subject::User(id) => Principal::User(resolve(accounts, Role::Owner, id)?),
-        Subject::Group(id) => Principal::NamedGroup(resolve(accounts, Role::Group, id)?),
+        Subject::User(id) => Principal::User(resolve(Role::Owner, id, accounts)?),
+        Subject::Group(id) => Principal::NamedGroup(resolve(Role::Group, id, accounts)?),
         _ => return Err("unsupported NFSv4 principal".into()),
     })
 }

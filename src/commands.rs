@@ -16,7 +16,7 @@ use crate::{
     selection::{self, GitIndex},
     snapshot::*,
     spelling::Spellings,
-    storage::Destination,
+    storage::{Destination, Usage},
     traversal::Traversal,
 };
 use restore::restore;
@@ -49,7 +49,8 @@ struct Tree {
     /// Directories where another filesystem starts.
     mounts: std::cell::RefCell<HashSet<PathBuf>>,
     conflicted: bool,
-    lend_access: bool,
+    /// Otherwise only look. Nothing else says whether the tree may be changed.
+    apply: bool,
     /// The modes of folders that are only open for this run.
     opened: std::cell::RefCell<HashMap<PathBuf, u32>>,
     retained: std::cell::RefCell<HashMap<PathBuf, FileId>>,
@@ -68,21 +69,6 @@ fn settle(h: &mut Header, wanted: Fields, usual: Fields, entries: &Entries) -> R
     h.fields = found;
     Ok(())
 }
-/// Read the Git index if the snapshot needs it. A first save takes on the Git
-/// defaults inside a worktree.
-fn membership(h: &mut Header, dir: &Path, first: bool, save: bool) -> Result<GitIndex> {
-    let index = GitIndex::read(dir, selection::Discovery::Membership)?;
-    if index.active && first {
-        h.git = true;
-    } else if !index.active && h.git {
-        if save {
-            return Err("the snapshot is for a Git repository, but this is none".into());
-        }
-        let text = "not in a Git repository, so files that are gone are not mentioned";
-        warn(None, text);
-    }
-    Ok(index)
-}
 /// A worktree has one snapshot, at its top. Do not start another below it.
 fn above<'a>(dir: &'a Path, file: &Path) -> Option<&'a Path> {
     // A path that leaves its folder can name anything.
@@ -96,14 +82,14 @@ fn above<'a>(dir: &'a Path, file: &Path) -> Option<&'a Path> {
     let mut parents = dir.ancestors().skip(1).take_while(|q| q.starts_with(top));
     parents.find(|q| q.join(file).is_file())
 }
-/// Open the folder and the place of its snapshot. Only a live look needs neither.
-fn open(m: &Metastore, writer: bool, live: bool) -> Result<(PathBuf, Destination)> {
+/// Open the folder and the place of its snapshot.
+fn open(m: &Metastore, usage: Usage) -> Result<(PathBuf, Destination)> {
     let dir = m
         .dir
         .canonicalize()
         .map_err(|err| format!("{}: {err}", display(&m.dir)))?;
     let shown = display(&m.file);
-    if !live
+    if usage != Usage::LeaveOut
         && !dir.join(&m.file).try_exists()?
         && let Some(home) = above(&dir, &m.file)
     {
@@ -112,8 +98,8 @@ fn open(m: &Metastore, writer: bool, live: bool) -> Result<(PathBuf, Destination
             format!("the {shown} of this worktree is in {home}, run metastore there").into(),
         );
     }
-    let dest = Destination::open(&dir.join(&m.file), writer, live)
-        .map_err(|err| format!("{shown}: {err}"))?;
+    let dest =
+        Destination::open(&dir.join(&m.file), usage).map_err(|err| format!("{shown}: {err}"))?;
     Ok((dir, dest))
 }
 fn absent(m: &Metastore, kind: &mut Option<ErrorKind>) -> Box<dyn std::error::Error> {
@@ -159,7 +145,7 @@ fn roots(paths: &[PathBuf], kind: &mut Option<ErrorKind>) -> Result<Vec<PathBuf>
     crate::relpath::command_roots(paths).inspect_err(|_| *kind = Some(ErrorKind::Invalid))
 }
 pub fn read(m: &Metastore, kind: &mut Option<ErrorKind>) -> Result<Snapshot> {
-    let (dir, dest) = open(m, false, false)?;
+    let (dir, dest) = open(m, Usage::Read)?;
     let data = dest.original.as_ref().ok_or_else(|| absent(m, kind))?;
     let (header, entries) = load(data, kind)?;
     Ok(Snapshot::new(m, dir, header, entries, false))
@@ -173,7 +159,7 @@ pub fn create(
     let h = settings
         .header()
         .inspect_err(|_| *kind = Some(ErrorKind::Invalid))?;
-    let (_, dest) = open(m, true, false)?;
+    let (_, dest) = open(m, Usage::Replace)?;
     if dest.original.is_some() {
         *kind = Some(ErrorKind::SnapshotExists);
         return Err(format!("{} already exists", display(&m.file)).into());
@@ -189,7 +175,7 @@ fn survey(
     (dir, dest): (PathBuf, Destination),
     h: &Header,
     index: GitIndex,
-    lend_access: bool,
+    apply: bool,
 ) -> Result<Tree> {
     let root = open_directory(&dir)?;
     let accounts = m.accounts.as_ref().map(|p| dir.join(p));
@@ -197,7 +183,7 @@ fn survey(
     accounts.aliases = std::sync::Arc::new(h.aliases.clone());
     Ok(Tree {
         conflicted: false,
-        lend_access,
+        apply,
         devices: tree::devices(&root, h),
         mounts: Default::default(),
         root,
@@ -227,7 +213,7 @@ fn check_snapshot(index: &GitIndex, dest: &Destination) -> Result<()> {
 pub fn save(m: &Metastore, paths: &[PathBuf], kind: &mut Option<ErrorKind>) -> Result<Outcome> {
     // A wrong path must not leave a lock behind.
     let roots = roots(paths, kind)?;
-    let (dir, dest) = open(m, true, false)?;
+    let (dir, dest) = open(m, Usage::Replace)?;
     let first = dest.original.is_none();
     let (mut h, old) = match &dest.original {
         Some(data) => load(data, kind)?,
@@ -245,10 +231,15 @@ pub fn save(m: &Metastore, paths: &[PathBuf], kind: &mut Option<ErrorKind>) -> R
     };
     note_misread(&old);
     let index = if h.git || first {
-        membership(&mut h, &dir, first, true)?
+        GitIndex::read(&dir, selection::Discovery::Membership)?
     } else {
         unrelated(&dir, &dest)?
     };
+    if h.git && !index.active {
+        return Err("the snapshot is for a Git repository, but this is none".into());
+    }
+    // A first save takes on the Git defaults inside a worktree.
+    h.git |= first && index.active;
     check_snapshot(&index, &dest)?;
     let mut tree = survey(m, (dir, dest), &h, index, false)?;
     tree.check_conflicts(&scope, Conflict::Refuse)?;
@@ -257,7 +248,7 @@ pub fn save(m: &Metastore, paths: &[PathBuf], kind: &mut Option<ErrorKind>) -> R
 }
 /// What `save` would record, whether there is a snapshot or not.
 pub fn scan(m: &Metastore, paths: &[PathBuf], kind: &mut Option<ErrorKind>) -> Result<Snapshot> {
-    let (dir, dest) = open(m, false, true)?;
+    let (dir, dest) = open(m, Usage::LeaveOut)?;
     let mut h = Header::new(false);
     let roots = roots(paths, kind)?;
     if !roots.is_empty() {
@@ -291,9 +282,9 @@ pub fn compare(
     kind: &mut Option<ErrorKind>,
 ) -> Result<Outcome> {
     let m = &snapshot.tree;
-    let mut h = snapshot.header.clone();
+    let h = &snapshot.header;
     // The snapshot is here already, so its file is only left out.
-    let (dir, dest) = open(m, false, true)?;
+    let (dir, dest) = open(m, Usage::LeaveOut)?;
     let roots = roots(paths, kind)?;
     let some = if roots.is_empty() {
         None
@@ -309,16 +300,20 @@ pub fn compare(
     let entries = some.as_ref().unwrap_or(&snapshot.entries);
     note_misread(entries);
     let index = if h.git {
-        membership(&mut h, &dir, false, false)?
+        GitIndex::read(&dir, selection::Discovery::Membership)?
     } else {
         unrelated(&dir, &dest)?
     };
+    if h.git && !index.active {
+        let text = "not in a Git repository, so files that are gone are not mentioned";
+        warn(None, text);
+    }
     if !snapshot.scanned {
         check_snapshot(&index, &dest)?;
     }
-    let mut tree = survey(m, (dir, dest), &h, index, apply)?;
+    let mut tree = survey(m, (dir, dest), h, index, apply)?;
     tree.check_conflicts(&scope, Conflict::Skip)?;
-    restore(&tree, entries, &scope, m.verbose, options, apply, found)
+    restore(&tree, entries, &scope, options, m.verbose, found)
 }
 const NOTHING: Outcome = Outcome {
     entries: 0,
@@ -333,7 +328,7 @@ fn publish(
 ) -> Result<Outcome> {
     let mut captured = tree.capture(fields, scope, &old, true)?;
     let first = h.fields.is_empty();
-    let changed = reconcile(&old, &mut captured, tree, scope, fields, first)?;
+    let changed = reconcile(tree, fields, scope, &old, &mut captured, first)?;
     for root in scope.iter().filter(|root| !captured.covers(root)) {
         if old.covers(root)
             && let Err(err) = Object::inspect(&tree.root, root)
