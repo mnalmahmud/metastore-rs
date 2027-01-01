@@ -204,6 +204,7 @@ Suggest one of these again only if its reason no longer holds.
 | Saving hard links or device numbers | `restore` only creates folders, never files, links or devices, so it could not use them |
 | Saving resource forks of macOS | They are contents, not metadata |
 | Saving the quarantine mark of macOS | It is about one download. Restoring an older state could switch off a check by macOS |
+| Saving the address that macOS notes for a download | It is private, and snapshots are often published |
 | Saving EVM | By default, its value only fits one file on one filesystem, so it is wrong after a clone |
 | Saving fs-verity | It makes the contents of a file read-only for good, and cannot be turned off again |
 | NetBSD | Few people would use Metastore there, and it is one more system to test |

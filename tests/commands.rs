@@ -744,6 +744,32 @@ fn mac_access_lists_and_attributes_round_trip() {
 
 #[test]
 #[cfg(target_os = "macos")]
+fn mac_download_addresses_are_left_alone() {
+    let t = Tree::new();
+    let (address, note) = ("com.apple.metadata:kMDItemWhereFroms", "org.metastore.test");
+    let read = |key| {
+        let out = t.command("xattr").args(["-p", key, "item"]).output();
+        String::from_utf8(out.unwrap().stdout).unwrap()
+    };
+    t.tool("xattr", &["-w", address, "https://example.org", "item"]);
+    t.tool("xattr", &["-w", note, "kept", "item"]);
+    t.run(0, &["save", "item"]);
+    let text = t.snapshot();
+    assert!(
+        text.contains(note) && !text.contains("WhereFroms"),
+        "{text}"
+    );
+
+    t.tool("xattr", &["-d", note, "item"]);
+    t.run(1, &["diff"]);
+    t.run(0, &["restore"]);
+    assert_eq!(read(note), "kept\n");
+    assert_eq!(read(address), "https://example.org\n");
+    t.run(0, &["diff"]);
+}
+
+#[test]
+#[cfg(target_os = "macos")]
 fn mac_access_lists_of_unreadable_files_are_seen() {
     let t = Tree::new();
     t.tool("chmod", &["+a", "everyone deny delete", "item"]);

@@ -37,6 +37,8 @@ fn allowed(ns: Space, k: &[u8]) -> bool {
             | b"com.apple.provenance"
             | b"com.apple.macl"
             | b"com.apple.quarantine"
+            // The address of a download is private, but snapshots are often published.
+            | b"com.apple.metadata:kMDItemWhereFroms"
             // Changes whenever somebody opens the file.
             | b"com.apple.lastuseddate#PS"
             | b"com.apple.rootless"

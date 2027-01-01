@@ -64,7 +64,8 @@ For anything else, such as a Mac with an Intel processor, build it with `cargo`.
 
 A snapshot can go from one system to another. Permissions that a system lacks are
 converted to the nearest ones, never to more access than recorded. Contents are not
-saved, and modification times only [if you ask for them](#file-times).
+saved, and modification times only [if you ask for them](#file-times). On macOS, the
+web address that a file was downloaded from and its quarantine mark are left out too.
 
 ## Commands
 
