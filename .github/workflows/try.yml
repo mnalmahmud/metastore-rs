@@ -28,9 +28,9 @@ jobs:
           @'
           if ((whoami /groups) -match 'S-1-5-32-544') { 'this is an administrator'; exit 1 }
           whoami /priv
-          $env:USERPROFILE = $env:HOME = [Environment]::GetFolderPath('UserProfile')
-          $env:TMP = $env:TEMP = [Environment]::GetFolderPath('LocalApplicationData') + '\Temp'
-          "folder for tests: $env:TMP"
+          $env:USERPROFILE = $env:HOME = 'C:\Users\tester'
+          $env:TMP = $env:TEMP = 'C:\Users\tester\AppData\Local\Temp'
+          icacls $env:TMP
           $failed = 0
           foreach ($test in $args) {
             & $test --include-ignored --test-threads=1
