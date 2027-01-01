@@ -58,7 +58,7 @@ Commits follow [Conventional Commits](https://www.conventionalcommits.org/en/v1.
 - Taking a name off `fields` drops its values at the next `save`, which says on how many lines. Lines that `paths` or `ignore` leave out are dropped too. `diff` and `restore` only skip them.
 - Only the folder of the snapshot decides where its lock is, so that everybody uses the same one. With `GIT_DIR` outside the worktree, `.metadata.lock` therefore lands beside the snapshot and stays there.
 - `gix-ignore` reads the ignore files. With `core.ignoreCase` on, it differs from Git for brackets with one case only, such as `[A]`, or a range that runs backwards. `[Bb]in/` works as in Git.
-- Reading the umask by changing it would give files of other threads the wrong mode. So FreeBSD and macOS 27 tell it, and elsewhere outside Linux we ask `/bin/sh`. Without an answer, a new snapshot is private and a message says so.
+- Reading the umask by changing it would give files of other threads the wrong mode. So FreeBSD and macOS 27 tell it, and on older macOS, OpenBSD and DragonFly BSD we ask `/bin/sh`. Without an answer, a new snapshot is private and a message says so.
 
 ### Accounts
 
@@ -98,7 +98,7 @@ Tried on Windows Server 2025, as administrator and as an ordinary user, with the
 - **`icacls` copies such unmarked rules.** Its first change to a new folder can leave inherited rules there twice, once as the folder's own. `save` rightly records those.
 - A locked-out owner can still open the file with `READ_CONTROL` and `WRITE_DAC` to repair it, so `restore` never needs temporary access. `SYNCHRONIZE` is refused, so ask for it only to read or write.
 - Git drops the rules of a file when it replaces it, so the hooks are needed.
-- A file that is being read can be replaced, and file locks work.
+- A file that is being read can be replaced, and file locks work. On network drives, and on ReFS with Server 2022, such a file cannot be replaced.
 
 ### What is saved
 

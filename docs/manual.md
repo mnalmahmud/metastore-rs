@@ -57,7 +57,7 @@ For anything else, such as a Mac with an Intel processor, build it with `cargo`.
 | Mode, setuid, setgid, sticky | yes | yes | yes | yes | converted |
 | Owner and group | yes | yes | yes | yes | owner, if asked |
 | Access lists | POSIX, NFSv4 | yes | POSIX, NFSv4 | no | yes |
-| Extended attributes | `user`, `trusted` | yes | user, system | no | no |
+| Extended attributes | `user`, as root `trusted` | yes | user, as root system | no | no |
 | File flags | yes | yes | yes | yes | yes |
 | Capabilities, project IDs | yes | no | no | no | no |
 | Security labels | SELinux, Smack, IMA signatures | no | Biba, MLS, LOMAC | no | no |
@@ -74,12 +74,12 @@ Neighbours with the same change share it. A line with only a type, such as `-fil
 or `+dir`, means that this path is gone or new:
 
 ```diff
+notes.txt
+-file
 www/1.png
 www/2.png
 -perms        rw-r--r--
 +perms        rwxrwxrwx
-notes.txt
--file
 ```
 
 It exits 0 if there is nothing to restore, 1 if there is and 2 if it could not
@@ -185,7 +185,7 @@ Something else does not work, or you have an idea?
   contradict each other, that file is left alone.
 - **IMA signatures** belong to the exact contents of a file. Run `save` after you
   change a signed file, or `restore` puts the old signature back.
-- **Memory** grows with the number of paths: about 680 MiB for one million files.
+- **Memory** grows with the number of paths: up to about 460 MiB for one million files.
 
 ## JSON
 
@@ -197,8 +197,7 @@ Something else does not work, or you have an idea?
 
 The names are those of the snapshot, and `null` means that there is no value. The
 property is `missing` for a path that does not exist, `type` if it is no longer a
-file or no longer a folder, and `unrecorded` if it is not in the snapshot. With
-`--prune`, it is `extra` for an empty folder that `restore --prune` would remove.
+file or no longer a folder, and `unrecorded` if it is not in the snapshot.
 
 A new version can add properties, and names in an object. So a script should skip
 those that it does not know. What is there now keeps its name and meaning, or the

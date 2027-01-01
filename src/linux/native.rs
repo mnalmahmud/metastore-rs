@@ -100,9 +100,10 @@ pub fn change_mode(file: &File, mode: u32) -> Result<()> {
     let mode = std::fs::Permissions::from_mode(mode);
     Ok(std::fs::set_permissions(location(file), mode)?)
 }
-// Some kernels and syscall translation layers omit STATX_MNT_ID.
-// fdinfo describes the already pinned descriptor and distinguishes bind
-// mounts, unlike the filesystem device number.
+// QEMU 9.2 to 10.2 leaves out STATX_MNT_ID when it runs programs of another
+// processor, as in an ARM container on x86-64. fdinfo describes the already
+// pinned descriptor and distinguishes bind mounts, unlike the filesystem device
+// number.
 fn descriptor_mount(file: &File) -> Option<u64> {
     let info = File::open(format!("/proc/self/fdinfo/{}", file.as_raw_fd())).ok()?;
     if fs::fstatfs(&info).ok()?.f_type as u32 != linux_raw_sys::general::PROC_SUPER_MAGIC {
