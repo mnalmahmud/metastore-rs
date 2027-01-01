@@ -4,8 +4,8 @@
 # of is then tested everywhere.
 set -eu
 untested=(':!*.md' ':!.github/ISSUE_TEMPLATE' ':!.github/aur' ':!.github/hooks'
-    ':!.github/check-version.sh' ':!.github/licenses.py' ':!.github/musl-COPYRIGHT'
-    ':!.github/renovate.json5' ':!.github/workflows/publish.yml'
+    ':!.github/check-guides.sh' ':!.github/check-version.sh' ':!.github/licenses.py'
+    ':!.github/musl-COPYRIGHT' ':!.github/renovate.json5' ':!.github/workflows/publish.yml'
     ':!.github/workflows/release.yml' ':!install.ps1' ':!install.sh')
 linux=(':!src/linux*' ':!tests/limits.rs' ':!tests/linux.rs' ':!tests/native/linux_*')
 bsd=(':!src/bsd*' ':!tests/native/freebsd*')

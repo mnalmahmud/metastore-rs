@@ -52,6 +52,8 @@ jobs:
         run: mise run shellcheck
       - name: Lint workflows
         run: mise run arbitre
+      - name: Check the guides
+        run: mise run guides
       - name: Check formatting
         run: cargo fmt --check
       - name: Check the minimum Rust version
