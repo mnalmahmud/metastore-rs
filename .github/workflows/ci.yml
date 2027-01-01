@@ -63,6 +63,8 @@ jobs:
           cargo "+$minimum" check --locked --all-targets
       - name: Check the library without the program
         run: cargo check --locked --lib --no-default-features
+      - name: Check the API docs
+        run: cargo rustdoc --locked --lib -- -D warnings
 
   # Each system lints for itself, because the linter only sees the code for its system.
   linux:

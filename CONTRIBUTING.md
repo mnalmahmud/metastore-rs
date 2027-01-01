@@ -40,7 +40,7 @@ mise run arbitre
 mise run audit
 ```
 
-`check` lints, looks for broken links in the guides, then runs `cargo check-all`: every test, against the release program. That takes a few minutes, as one test creates 700,000 files. `mise run test` leaves that one out. In CI, the BSDs run the `cargo` commands from `mise.toml` without mise.
+`check` lints, looks for broken links in the guides and the API docs, then runs `cargo check-all`: every test, against the release program. That takes a few minutes, as one test creates 700,000 files. `mise run test` leaves that one out. In CI, the BSDs run the `cargo` commands from `mise.toml` without mise.
 
 | In `tests` | What it has |
 | --- | --- |

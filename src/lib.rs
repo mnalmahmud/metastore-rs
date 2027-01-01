@@ -1,28 +1,51 @@
-//! Save, compare and restore file metadata.
+//! Save, compare and restore the permissions, owners, access lists, extended
+//! attributes and other metadata of files.
 //!
-//! [`Metastore`] names one tree and its snapshot. Its methods are the commands
-//! of the program, so docs/manual.md and docs/snapshot-format.md also explain this
-//! library.
+//! It is for programs that keep files where their metadata gets lost, such as in
+//! Git or an archive. [`Metastore`] names one folder and its snapshot, a text file.
+//! Its methods do what the commands of the program `metastore` do, so the [manual]
+//! also explains this library, and the [snapshot format] what the values mean.
 //!
 //! ```no_run
-//! use metastore::{ErrorKind, Metastore, Restore};
+//! use metastore::{Metastore, Restore};
 //!
 //! let etc = Metastore::new("/etc", |message| {
 //!     eprintln!("{}: {message}", message.level)
 //! });
 //! etc.save(&[])?;
+//! // Later, look at what has changed, and put it back.
 //! etc.diff(&[], Restore::default(), |difference| {
-//!     println!("{} {}", difference.path.display(), difference.property);
+//!     println!("{}: {}", difference.path.display(), difference.property);
 //!     Ok(())
 //! })?;
-//! match etc.restore(&["ssh".into()], Restore::default()) {
-//!     Err(err) if err.kind() == ErrorKind::Incomplete => println!("some changes were refused"),
-//!     result => println!("{} files restored", result?.changed),
-//! }
+//! let restored = etc.restore(&["ssh".into()], Restore::default())?;
+//! println!("{} files changed", restored.changed);
 //! # Ok::<(), metastore::Error>(())
 //! ```
+//!
+//! # Add it
+//!
+//! The package is `metastore-rs`, the library `metastore`. This leaves out what only
+//! the program needs:
+//!
+//! ```sh
+//! cargo add metastore-rs --no-default-features
+//! ```
+//!
+//! # Before you restore
+//!
+//! - **A snapshot decides who may use your files.** Only restore one that you trust.
+//! - **Nobody gets more access than was recorded,** unless you set
+//!   [`Restore::permissive`].
+//! - **One refused change does not stop the others.** The error is then
+//!   [`ErrorKind::Incomplete`], and only the [messages](Message) name the files.
+//! - **Files are never created or deleted.** Missing folders are created, and only
+//!   [`Restore::prune`] removes folders, if they are empty.
+//!
+//! [manual]: https://github.com/mnalmahmud/metastore-rs/blob/main/docs/manual.md
+//! [snapshot format]: https://github.com/mnalmahmud/metastore-rs/blob/main/docs/snapshot-format.md
 #![deny(unsafe_code)]
-#![warn(missing_docs)]
+#![warn(missing_docs, missing_debug_implementations)]
 // The BSDs and macOS define these types with different sizes.
 #![cfg_attr(not(target_os = "linux"), allow(clippy::unnecessary_cast))]
 mod accounts;
@@ -127,6 +150,16 @@ pub struct Metastore {
     pub verbose: bool,
     messages: report::Listener,
 }
+impl fmt::Debug for Metastore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Metastore")
+            .field("dir", &self.dir)
+            .field("file", &self.file)
+            .field("accounts", &self.accounts)
+            .field("verbose", &self.verbose)
+            .finish_non_exhaustive()
+    }
+}
 
 /// How [`Metastore::restore`] restores. Start with `Restore::default()` and change
 /// what you need.
@@ -152,8 +185,36 @@ pub struct Outcome {
 }
 
 impl Metastore {
+    /// Name a tree. Nothing is read yet.
+    ///
     /// `messages` receives everything worth telling the user. Errors do not repeat
     /// it, so do not discard it.
+    ///
+    /// # Examples
+    ///
+    /// Collect the files that could not be restored:
+    ///
+    /// ```no_run
+    /// use metastore::{ErrorKind, Level, Metastore, Restore};
+    /// use std::sync::{Arc, Mutex};
+    ///
+    /// let failed = Arc::new(Mutex::new(vec![]));
+    /// let list = failed.clone();
+    /// let mut site = Metastore::new("/srv/www", move |message| {
+    ///     if message.level == Level::Error {
+    ///         list.lock().unwrap().extend(message.path);
+    ///     }
+    /// });
+    /// // Otherwise files with the same problem share one message without a path.
+    /// site.verbose = true;
+    /// match site.restore(&[], Restore::default()) {
+    ///     Err(err) if err.kind() == ErrorKind::Incomplete => {
+    ///         println!("not restored: {:?}", failed.lock().unwrap());
+    ///     }
+    ///     result => println!("{} files changed", result?.changed),
+    /// }
+    /// # Ok::<(), metastore::Error>(())
+    /// ```
     pub fn new(
         dir: impl Into<PathBuf>,
         messages: impl Fn(Message) + Send + Sync + 'static,
@@ -168,12 +229,54 @@ impl Metastore {
     }
     /// Record the tree. With paths, only those and everything below them are
     /// updated or added.
+    ///
+    /// The tree is not changed. What cannot be read is marked `unknown` in the
+    /// snapshot, and a message says so.
+    ///
+    /// # Errors
+    ///
+    /// Whatever goes wrong, a complete snapshot is there, the old one or the new one.
+    /// The kind is [`ErrorKind::Invalid`] if the old one or a path is not valid,
+    /// [`ErrorKind::Interrupted`] or [`ErrorKind::Failed`].
     pub fn save(&self, paths: &[PathBuf]) -> std::result::Result<Outcome, Error> {
         self.run(paths, commands::Task::Save)
     }
     /// Pass on each thing that [`Self::restore`] would change with these options, and
-    /// change nothing. Without paths, compare
-    /// everything recorded and look for files that are not.
+    /// change nothing.
+    ///
+    /// Without paths, compare everything recorded and look for files that are not.
+    ///
+    /// # Errors
+    ///
+    /// The kind is [`ErrorKind::Incomplete`] if something could not be compared, and
+    /// [`ErrorKind::NoSnapshot`] if there is none. An error of `found` ends the command
+    /// and becomes [`ErrorKind::Failed`] with the same text. All other kinds are
+    /// possible too.
+    ///
+    /// # Examples
+    ///
+    /// Save the first time, and later warn about files that everybody can write:
+    ///
+    /// ```no_run
+    /// use metastore::{ErrorKind, Metastore, Property, Restore};
+    ///
+    /// let etc = Metastore::new("/etc", |message| eprintln!("{message}"));
+    /// let result = etc.diff(&[], Restore::default(), |difference| {
+    ///     // Such as `rw-rw-rw-`. With an access list, it would be an array.
+    ///     let now = difference.now.as_ref().and_then(|mode| mode.as_str());
+    ///     if difference.property == Property::Perms
+    ///         && now.is_some_and(|mode| mode.chars().nth(7) == Some('w'))
+    ///     {
+    ///         println!("everybody can write {}", difference.path.display());
+    ///     }
+    ///     Ok(())
+    /// });
+    /// match result {
+    ///     Err(err) if err.kind() == ErrorKind::NoSnapshot => etc.save(&[])?,
+    ///     result => result?,
+    /// };
+    /// # Ok::<(), metastore::Error>(())
+    /// ```
     pub fn diff(
         &self,
         paths: &[PathBuf],
@@ -183,6 +286,15 @@ impl Metastore {
         self.run(paths, commands::Task::Diff(options, &mut found))
     }
     /// Restore the tree. Without paths, restore everything recorded.
+    ///
+    /// What this system does not support is skipped, and is no error.
+    ///
+    /// # Errors
+    ///
+    /// Nothing was changed if the kind is [`ErrorKind::Invalid`] or
+    /// [`ErrorKind::NoSnapshot`]. With [`ErrorKind::Incomplete`], everything is done
+    /// except what the messages name. After [`ErrorKind::Interrupted`] or
+    /// [`ErrorKind::Failed`], part of the work can be done.
     pub fn restore(
         &self,
         paths: &[PathBuf],
@@ -190,7 +302,14 @@ impl Metastore {
     ) -> std::result::Result<Outcome, Error> {
         self.run(paths, commands::Task::Restore(options))
     }
-    /// Write the snapshot, or what `save` would record for the given paths.
+    /// Write the snapshot, or what `save` would record for the given paths. The first
+    /// line is the header, and each other line is JSON for one path.
+    ///
+    /// # Errors
+    ///
+    /// The kind is [`ErrorKind::NoSnapshot`] if there is none and no paths are given,
+    /// [`ErrorKind::Invalid`] if it or a path is not valid, [`ErrorKind::Interrupted`],
+    /// or [`ErrorKind::Failed`], also if `out` fails.
     pub fn dump(&self, paths: &[PathBuf], mut out: impl Write) -> std::result::Result<(), Error> {
         self.run(paths, commands::Task::Dump(&mut out)).map(drop)
     }

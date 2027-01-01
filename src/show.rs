@@ -3,7 +3,10 @@
 use crate::{Difference, Property, snapshot::display};
 use anstyle::{AnsiColor, Style};
 use serde_json::Value;
-use std::io::{self, Write};
+use std::{
+    fmt,
+    io::{self, Write},
+};
 
 const OLD: Style = AnsiColor::Red.on_default();
 const NEW: Style = AnsiColor::Green.on_default();
@@ -19,6 +22,18 @@ const LONGEST: usize = 60;
 /// Paths that follow each other and have the same changes share them. The text
 /// has colours, so write it through something like `anstream` if it is not only
 /// for a terminal.
+///
+/// # Examples
+///
+/// ```no_run
+/// use metastore::{Metastore, Report, Restore};
+///
+/// let etc = Metastore::new("/etc", |message| eprintln!("{message}"));
+/// let mut report = Report::new(std::io::stdout());
+/// etc.diff(&[], Restore::default(), |difference| report.add(difference))?;
+/// report.finish()?;
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 pub struct Report<W> {
     /// Show long values in full.
     pub verbose: bool,
@@ -29,6 +44,14 @@ pub struct Report<W> {
     current: Vec<Difference>,
     /// What changed for the paths written last.
     changes: String,
+}
+impl<W> fmt::Debug for Report<W> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Report")
+            .field("verbose", &self.verbose)
+            .field("reverse", &self.reverse)
+            .finish_non_exhaustive()
+    }
 }
 impl<W: Write> Report<W> {
     /// A report that is written while differences are added.
@@ -43,6 +66,10 @@ impl<W: Write> Report<W> {
     }
     /// Differences of one path must follow each other, as
     /// [`crate::Metastore::diff`] passes them on.
+    ///
+    /// # Errors
+    ///
+    /// Those of the writer.
     pub fn add(&mut self, difference: Difference) -> io::Result<()> {
         if self
             .current
@@ -54,7 +81,11 @@ impl<W: Write> Report<W> {
         self.current.push(difference);
         Ok(())
     }
-    /// Write what is left.
+    /// Write what is left. Call it at the end, or the last differences are missing.
+    ///
+    /// # Errors
+    ///
+    /// Those of the writer.
     pub fn finish(mut self) -> io::Result<()> {
         self.path()?;
         self.out.write_all(self.changes.as_bytes())?;

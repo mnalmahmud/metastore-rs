@@ -26,6 +26,7 @@ How we change the code, and what it does not show. [CONTRIBUTING.md](CONTRIBUTIN
 - A test goes into `tests/commands.rs`, which runs on every Unix, or into `tests/linux.rs` if other systems lack the feature. For Windows, use `src/windows/tests.rs`, or `tests/windows.rs` for the command line and the hooks.
 - `tests/native/root.sh` runs on every Unix, so it cannot use options of GNU tools only.
 - A change of the [snapshot format](docs/snapshot-format.md) also changes its tables and the [examples](examples), which the tests read and rewrite. An incompatible one needs a new number in `metastore`, in the first line.
+- If the library changes, update its comments in `src`, which docs.rs shows. Link to other types, say which errors are possible, and add an example if the use is not obvious.
 - If users notice the change, update `docs/manual.md`, and `README.md` only if a newcomer needs it.
 - Correct what becomes wrong in `CONTRIBUTING.md` and `SECURITY.md`. Surprises and open points go into this file. Add no other guides.
 

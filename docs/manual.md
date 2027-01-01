@@ -103,8 +103,8 @@ commands exit 1 if something failed, or 2 if the snapshot or the command line is
   from `passwd`, `group` and `projid` in that folder. Use it with every
   command on a disk image, whose users have other numbers than yours.
 - **From Rust.** The crate `metastore-rs` is also a library, `metastore`, without
-  its own output or signal handlers. `default-features = false` leaves out what only
-  the program needs. [src/lib.rs](https://github.com/mnalmahmud/metastore-rs/blob/main/src/lib.rs) has an example.
+  its own output or signal handlers. See its
+  [documentation](https://docs.rs/metastore-rs).
 
 ## Use with Git
 

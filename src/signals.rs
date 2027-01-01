@@ -3,7 +3,7 @@
 #![forbid(unsafe_code)]
 use crate::native::Handlers;
 use std::{
-    io,
+    fmt, io,
     sync::{
         Mutex, MutexGuard,
         atomic::{AtomicI32, Ordering},
@@ -17,15 +17,35 @@ pub(crate) extern "C" fn interrupted(signal: i32) {
     INTERRUPTED.store(signal, Ordering::Relaxed);
 }
 
-/// Ends the running command cleanly on SIGINT, SIGTERM and SIGHUP while this
-/// value exists, on Windows on Ctrl+C and when the console closes. It changes
-/// the handlers of the whole process, so it is meant for programs. A second one
-/// waits for the first to be dropped.
+/// Lets a signal end the running command cleanly while this value exists.
+///
+/// The signals are SIGINT, SIGTERM and SIGHUP, and on Windows Ctrl+C and the end of
+/// the console. It changes the handlers of the whole process, so it is meant for
+/// programs. A second one waits for the first to be dropped.
+///
+/// # Examples
+///
+/// ```no_run
+/// use metastore::{ErrorKind, Interrupts, Metastore, Restore};
+///
+/// let etc = Metastore::new("/etc", |message| eprintln!("{message}"));
+/// let _signals = Interrupts::install()?;
+/// match etc.restore(&[], Restore::default()) {
+///     Err(err) if err.kind() == ErrorKind::Interrupted => println!("stopped, run it again"),
+///     result => println!("{} files changed", result?.changed),
+/// }
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 pub struct Interrupts {
     // Dropped in this order.
     _handlers: Handlers,
     _reset: Reset,
     _lock: MutexGuard<'static, ()>,
+}
+impl fmt::Debug for Interrupts {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Interrupts").finish_non_exhaustive()
+    }
 }
 /// A signal ends one command, not every later one of the same program.
 struct Reset;
@@ -36,6 +56,10 @@ impl Drop for Reset {
 }
 impl Interrupts {
     /// Take over the signals that the parent process did not ignore.
+    ///
+    /// # Errors
+    ///
+    /// If the system does not allow it.
     pub fn install() -> io::Result<Self> {
         let lock = HANDLER_LOCK
             .lock()
